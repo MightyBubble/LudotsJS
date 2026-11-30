@@ -1,0 +1,286 @@
+{
+  "name": "variant_selection",
+  "title": "属性级变体：实体选了变体之后换一张公式，未声明的变体选不了",
+  "arithmetic": "strict",
+  "capacity": 2,
+  "graphs": {
+    "Graph.Formula.StandardStat": {
+      "id": "Graph.Formula.StandardStat",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "flat",
+          "op": "LoadChannelSum",
+          "channel": "flat"
+        },
+        {
+          "id": "add",
+          "op": "AddFloat"
+        },
+        {
+          "id": "pct",
+          "op": "LoadChannelSum",
+          "channel": "pct_add"
+        },
+        {
+          "id": "one",
+          "op": "ConstFloat",
+          "floatValue": 1
+        },
+        {
+          "id": "pctTotal",
+          "op": "AddFloat"
+        },
+        {
+          "id": "mul",
+          "op": "LoadChannelProduct",
+          "channel": "mul"
+        },
+        {
+          "id": "scaled",
+          "op": "MulFloat"
+        },
+        {
+          "id": "result",
+          "op": "MulFloat"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "base",
+          "to": "add",
+          "toPort": "a"
+        },
+        {
+          "from": "flat",
+          "to": "add",
+          "toPort": "b"
+        },
+        {
+          "from": "pct",
+          "to": "pctTotal",
+          "toPort": "a"
+        },
+        {
+          "from": "one",
+          "to": "pctTotal",
+          "toPort": "b"
+        },
+        {
+          "from": "add",
+          "to": "scaled",
+          "toPort": "a"
+        },
+        {
+          "from": "pctTotal",
+          "to": "scaled",
+          "toPort": "b"
+        },
+        {
+          "from": "scaled",
+          "to": "result",
+          "toPort": "a"
+        },
+        {
+          "from": "mul",
+          "to": "result",
+          "toPort": "b"
+        }
+      ]
+    },
+    "Graph.Formula.AttackFromStrength": {
+      "id": "Graph.Formula.AttackFromStrength",
+      "kind": "Formula",
+      "entry": "base",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "str",
+          "op": "LoadSelfAttribute",
+          "attribute": "Strength"
+        },
+        {
+          "id": "two",
+          "op": "ConstFloat",
+          "floatValue": 2
+        },
+        {
+          "id": "strX2",
+          "op": "MulFloat"
+        },
+        {
+          "id": "result",
+          "op": "AddFloat"
+        },
+        {
+          "id": "ret",
+          "op": "HaltReturnFloat"
+        }
+      ],
+      "controlEdges": [
+        {
+          "from": "base",
+          "fromPort": "next",
+          "to": "str"
+        },
+        {
+          "from": "str",
+          "fromPort": "next",
+          "to": "two"
+        },
+        {
+          "from": "two",
+          "fromPort": "next",
+          "to": "strX2"
+        },
+        {
+          "from": "strX2",
+          "fromPort": "next",
+          "to": "result"
+        },
+        {
+          "from": "result",
+          "fromPort": "next",
+          "to": "ret"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "str",
+          "to": "strX2",
+          "toPort": "a"
+        },
+        {
+          "from": "two",
+          "to": "strX2",
+          "toPort": "b"
+        },
+        {
+          "from": "base",
+          "to": "result",
+          "toPort": "a"
+        },
+        {
+          "from": "strX2",
+          "to": "result",
+          "toPort": "b"
+        },
+        {
+          "from": "result",
+          "to": "ret",
+          "toPort": "value"
+        }
+      ]
+    }
+  },
+  "attributes": {
+    "AttackPower": {
+      "mode": "Computed",
+      "channels": {
+        "flat": {},
+        "pct_add": {},
+        "mul": {}
+      },
+      "calcGraph": "Graph.Formula.StandardStat",
+      "variants": {
+        "Warrior": "Graph.Formula.AttackFromStrength"
+      }
+    },
+    "Strength": {
+      "mode": "Computed",
+      "channels": {
+        "flat": {},
+        "pct_add": {},
+        "mul": {}
+      },
+      "calcGraph": "Graph.Formula.StandardStat"
+    }
+  },
+  "steps": [
+    {
+      "op": "spawn",
+      "entity": 0,
+      "base": {
+        "AttackPower": 60,
+        "Strength": 5
+      }
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 60
+    },
+    {
+      "op": "variant",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "name": "Warrior"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 70
+    },
+    {
+      "op": "setBase",
+      "entity": 0,
+      "attribute": "Strength",
+      "value": 8
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 76
+    },
+    {
+      "op": "expectError",
+      "code": "GAS.ATTR.ERR.NoVariants"
+    },
+    {
+      "op": "variant",
+      "entity": 0,
+      "attribute": "Strength",
+      "name": "Warrior"
+    },
+    {
+      "op": "expectError",
+      "code": "GAS.ATTR.ERR.UnknownVariant"
+    },
+    {
+      "op": "variant",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "name": "Mage"
+    },
+    {
+      "op": "variant",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "name": null
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 60
+    }
+  ]
+}
