@@ -1,0 +1,246 @@
+{
+  "name": "strongest_slow",
+  "title": "重载聚合算法：多个减速只取最强的一个，而不是相加或相乘",
+  "arithmetic": "strict",
+  "capacity": 2,
+  "graphs": {
+    "Graph.Formula.StrongestSlow": {
+      "id": "Graph.Formula.StrongestSlow",
+      "kind": "Formula",
+      "entry": "base",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "count",
+          "op": "LoadChannelCount",
+          "channel": "slow"
+        },
+        {
+          "id": "zero",
+          "op": "ConstFloat",
+          "floatValue": 0
+        },
+        {
+          "id": "one",
+          "op": "ConstFloat",
+          "floatValue": 1
+        },
+        {
+          "id": "has",
+          "op": "CompareGtFloat"
+        },
+        {
+          "id": "br",
+          "op": "BranchBool"
+        },
+        {
+          "id": "max",
+          "op": "LoadChannelMax",
+          "channel": "slow"
+        },
+        {
+          "id": "slowFactor",
+          "op": "SubFloat"
+        },
+        {
+          "id": "slowed",
+          "op": "MulFloat"
+        },
+        {
+          "id": "retSlow",
+          "op": "HaltReturnFloat"
+        },
+        {
+          "id": "retFull",
+          "op": "HaltReturnFloat"
+        }
+      ],
+      "controlEdges": [
+        {
+          "from": "base",
+          "fromPort": "next",
+          "to": "count"
+        },
+        {
+          "from": "count",
+          "fromPort": "next",
+          "to": "zero"
+        },
+        {
+          "from": "zero",
+          "fromPort": "next",
+          "to": "one"
+        },
+        {
+          "from": "one",
+          "fromPort": "next",
+          "to": "has"
+        },
+        {
+          "from": "has",
+          "fromPort": "next",
+          "to": "br"
+        },
+        {
+          "from": "br",
+          "fromPort": "true",
+          "to": "max"
+        },
+        {
+          "from": "max",
+          "fromPort": "next",
+          "to": "slowFactor"
+        },
+        {
+          "from": "slowFactor",
+          "fromPort": "next",
+          "to": "slowed"
+        },
+        {
+          "from": "slowed",
+          "fromPort": "next",
+          "to": "retSlow"
+        },
+        {
+          "from": "br",
+          "fromPort": "false",
+          "to": "retFull"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "count",
+          "to": "has",
+          "toPort": "a"
+        },
+        {
+          "from": "zero",
+          "to": "has",
+          "toPort": "b"
+        },
+        {
+          "from": "has",
+          "to": "br",
+          "toPort": "condition"
+        },
+        {
+          "from": "one",
+          "to": "slowFactor",
+          "toPort": "a"
+        },
+        {
+          "from": "max",
+          "to": "slowFactor",
+          "toPort": "b"
+        },
+        {
+          "from": "base",
+          "to": "slowed",
+          "toPort": "a"
+        },
+        {
+          "from": "slowFactor",
+          "to": "slowed",
+          "toPort": "b"
+        },
+        {
+          "from": "slowed",
+          "to": "retSlow",
+          "toPort": "value"
+        },
+        {
+          "from": "base",
+          "to": "retFull",
+          "toPort": "value"
+        }
+      ]
+    }
+  },
+  "attributes": {
+    "MoveSpeed": {
+      "mode": "Computed",
+      "channels": {
+        "slow": {}
+      },
+      "calcGraph": "Graph.Formula.StrongestSlow"
+    }
+  },
+  "steps": [
+    {
+      "op": "spawn",
+      "entity": 0,
+      "base": {
+        "MoveSpeed": 300
+      }
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "MoveSpeed",
+      "channel": "slow",
+      "value": 0.2,
+      "as": "s1"
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "MoveSpeed",
+      "channel": "slow",
+      "value": 0.5,
+      "as": "s2"
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "MoveSpeed",
+      "channel": "slow",
+      "value": 0.1,
+      "as": "s3"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "MoveSpeed",
+      "current": 150
+    },
+    {
+      "op": "remove",
+      "entity": 0,
+      "slot": "s2"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "MoveSpeed",
+      "current": 240
+    },
+    {
+      "op": "remove",
+      "entity": 0,
+      "slot": "s1"
+    },
+    {
+      "op": "remove",
+      "entity": 0,
+      "slot": "s3"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "MoveSpeed",
+      "current": 300
+    }
+  ]
+}
