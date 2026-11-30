@@ -1,0 +1,275 @@
+{
+  "name": "threshold_edge_once",
+  "title": "阈值规则只在跨越的那一拍触发一次：生命值从正数降到 0 发一次死亡事件",
+  "arithmetic": "strict",
+  "capacity": 2,
+  "graphs": {
+    "Graph.Validation.CrossedToZero": {
+      "id": "Graph.Validation.CrossedToZero",
+      "kind": "Validation",
+      "entry": "old",
+      "nodes": [
+        {
+          "id": "old",
+          "op": "LoadTriggerOldValue"
+        },
+        {
+          "id": "zero",
+          "op": "ConstFloat",
+          "floatValue": 0
+        },
+        {
+          "id": "yes",
+          "op": "ConstBool",
+          "boolValue": true
+        },
+        {
+          "id": "no",
+          "op": "ConstBool",
+          "boolValue": false
+        },
+        {
+          "id": "oldPos",
+          "op": "CompareGtFloat"
+        },
+        {
+          "id": "brOld",
+          "op": "BranchBool"
+        },
+        {
+          "id": "new",
+          "op": "LoadTriggerNewValue"
+        },
+        {
+          "id": "newNonPos",
+          "op": "CompareLteFloat"
+        },
+        {
+          "id": "brNew",
+          "op": "BranchBool"
+        },
+        {
+          "id": "retYes",
+          "op": "HaltReturnBool"
+        },
+        {
+          "id": "retNo",
+          "op": "HaltReturnBool"
+        }
+      ],
+      "controlEdges": [
+        {
+          "from": "old",
+          "fromPort": "next",
+          "to": "zero"
+        },
+        {
+          "from": "zero",
+          "fromPort": "next",
+          "to": "yes"
+        },
+        {
+          "from": "yes",
+          "fromPort": "next",
+          "to": "no"
+        },
+        {
+          "from": "no",
+          "fromPort": "next",
+          "to": "oldPos"
+        },
+        {
+          "from": "oldPos",
+          "fromPort": "next",
+          "to": "brOld"
+        },
+        {
+          "from": "brOld",
+          "fromPort": "true",
+          "to": "new"
+        },
+        {
+          "from": "brOld",
+          "fromPort": "false",
+          "to": "retNo"
+        },
+        {
+          "from": "new",
+          "fromPort": "next",
+          "to": "newNonPos"
+        },
+        {
+          "from": "newNonPos",
+          "fromPort": "next",
+          "to": "brNew"
+        },
+        {
+          "from": "brNew",
+          "fromPort": "true",
+          "to": "retYes"
+        },
+        {
+          "from": "brNew",
+          "fromPort": "false",
+          "to": "retNo"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "old",
+          "to": "oldPos",
+          "toPort": "a"
+        },
+        {
+          "from": "zero",
+          "to": "oldPos",
+          "toPort": "b"
+        },
+        {
+          "from": "oldPos",
+          "to": "brOld",
+          "toPort": "condition"
+        },
+        {
+          "from": "new",
+          "to": "newNonPos",
+          "toPort": "a"
+        },
+        {
+          "from": "zero",
+          "to": "newNonPos",
+          "toPort": "b"
+        },
+        {
+          "from": "newNonPos",
+          "to": "brNew",
+          "toPort": "condition"
+        },
+        {
+          "from": "yes",
+          "to": "retYes",
+          "toPort": "value"
+        },
+        {
+          "from": "no",
+          "to": "retNo",
+          "toPort": "value"
+        }
+      ]
+    }
+  },
+  "attributes": {
+    "Health": {
+      "mode": "Direct",
+      "constraints": {
+        "min": {
+          "const": 0
+        }
+      },
+      "events": {
+        "onChange": "Event.Attr.HealthChanged",
+        "rules": {
+          "Fatal": {
+            "conditionGraph": "Graph.Validation.CrossedToZero",
+            "eventTag": "Event.Unit.Fatal"
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "spawn",
+      "entity": 0,
+      "base": {
+        "Health": 100
+      }
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": 30
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expectEvents",
+      "events": [
+        [
+          0,
+          "Health",
+          100,
+          30,
+          "Event.Attr.HealthChanged",
+          null
+        ]
+      ]
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": 0
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expectEvents",
+      "events": [
+        [
+          0,
+          "Health",
+          30,
+          0,
+          "Event.Attr.HealthChanged",
+          null
+        ],
+        [
+          0,
+          "Health",
+          30,
+          0,
+          "Event.Unit.Fatal",
+          "Fatal"
+        ]
+      ]
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": 0
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expectNoEvents"
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": 20
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expectEvents",
+      "events": [
+        [
+          0,
+          "Health",
+          0,
+          20,
+          "Event.Attr.HealthChanged",
+          null
+        ]
+      ]
+    }
+  ]
+}
