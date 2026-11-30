@@ -1,0 +1,341 @@
+{
+  "name": "live_magnitude_skip",
+  "title": "Live 幅度：每次重算都跑幅度图，按标签计数决定是否生效，按叠层数和配置参数定值",
+  "arithmetic": "strict",
+  "capacity": 2,
+  "graphs": {
+    "Graph.Formula.StandardStat": {
+      "id": "Graph.Formula.StandardStat",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "flat",
+          "op": "LoadChannelSum",
+          "channel": "flat"
+        },
+        {
+          "id": "add",
+          "op": "AddFloat"
+        },
+        {
+          "id": "pct",
+          "op": "LoadChannelSum",
+          "channel": "pct_add"
+        },
+        {
+          "id": "one",
+          "op": "ConstFloat",
+          "floatValue": 1
+        },
+        {
+          "id": "pctTotal",
+          "op": "AddFloat"
+        },
+        {
+          "id": "mul",
+          "op": "LoadChannelProduct",
+          "channel": "mul"
+        },
+        {
+          "id": "scaled",
+          "op": "MulFloat"
+        },
+        {
+          "id": "result",
+          "op": "MulFloat"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "base",
+          "to": "add",
+          "toPort": "a"
+        },
+        {
+          "from": "flat",
+          "to": "add",
+          "toPort": "b"
+        },
+        {
+          "from": "pct",
+          "to": "pctTotal",
+          "toPort": "a"
+        },
+        {
+          "from": "one",
+          "to": "pctTotal",
+          "toPort": "b"
+        },
+        {
+          "from": "add",
+          "to": "scaled",
+          "toPort": "a"
+        },
+        {
+          "from": "pctTotal",
+          "to": "scaled",
+          "toPort": "b"
+        },
+        {
+          "from": "scaled",
+          "to": "result",
+          "toPort": "a"
+        },
+        {
+          "from": "mul",
+          "to": "result",
+          "toPort": "b"
+        }
+      ]
+    },
+    "Graph.Formula.PerStack": {
+      "id": "Graph.Formula.PerStack",
+      "kind": "Formula",
+      "entry": "count",
+      "nodes": [
+        {
+          "id": "count",
+          "op": "GetSelfTagCount",
+          "tag": "Status.Active"
+        },
+        {
+          "id": "zero",
+          "op": "ConstFloat",
+          "floatValue": 0
+        },
+        {
+          "id": "ten",
+          "op": "ConstFloat",
+          "floatValue": 10
+        },
+        {
+          "id": "has",
+          "op": "CompareGtFloat"
+        },
+        {
+          "id": "stack",
+          "op": "LoadEffectStack"
+        },
+        {
+          "id": "bonus",
+          "op": "LoadConfigFloat",
+          "configKey": "bonus"
+        },
+        {
+          "id": "scaled",
+          "op": "MulFloat"
+        },
+        {
+          "id": "total",
+          "op": "AddFloat"
+        },
+        {
+          "id": "br",
+          "op": "BranchBool"
+        },
+        {
+          "id": "ret",
+          "op": "HaltReturnFloat"
+        },
+        {
+          "id": "skip",
+          "op": "HaltSkip"
+        }
+      ],
+      "controlEdges": [
+        {
+          "from": "count",
+          "fromPort": "next",
+          "to": "zero"
+        },
+        {
+          "from": "zero",
+          "fromPort": "next",
+          "to": "ten"
+        },
+        {
+          "from": "ten",
+          "fromPort": "next",
+          "to": "has"
+        },
+        {
+          "from": "has",
+          "fromPort": "next",
+          "to": "stack"
+        },
+        {
+          "from": "stack",
+          "fromPort": "next",
+          "to": "bonus"
+        },
+        {
+          "from": "bonus",
+          "fromPort": "next",
+          "to": "scaled"
+        },
+        {
+          "from": "scaled",
+          "fromPort": "next",
+          "to": "total"
+        },
+        {
+          "from": "total",
+          "fromPort": "next",
+          "to": "br"
+        },
+        {
+          "from": "br",
+          "fromPort": "true",
+          "to": "ret"
+        },
+        {
+          "from": "br",
+          "fromPort": "false",
+          "to": "skip"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "count",
+          "to": "has",
+          "toPort": "a"
+        },
+        {
+          "from": "zero",
+          "to": "has",
+          "toPort": "b"
+        },
+        {
+          "from": "stack",
+          "to": "scaled",
+          "toPort": "a"
+        },
+        {
+          "from": "ten",
+          "to": "scaled",
+          "toPort": "b"
+        },
+        {
+          "from": "scaled",
+          "to": "total",
+          "toPort": "a"
+        },
+        {
+          "from": "bonus",
+          "to": "total",
+          "toPort": "b"
+        },
+        {
+          "from": "has",
+          "to": "br",
+          "toPort": "condition"
+        },
+        {
+          "from": "total",
+          "to": "ret",
+          "toPort": "value"
+        }
+      ]
+    }
+  },
+  "magnitudeGraphs": [
+    "Graph.Formula.PerStack"
+  ],
+  "attributes": {
+    "AttackPower": {
+      "mode": "Computed",
+      "channels": {
+        "flat": {},
+        "pct_add": {},
+        "mul": {}
+      },
+      "calcGraph": "Graph.Formula.StandardStat"
+    }
+  },
+  "steps": [
+    {
+      "op": "spawn",
+      "entity": 0,
+      "base": {
+        "AttackPower": 60
+      }
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "channel": "flat",
+      "live": {
+        "graph": "Graph.Formula.PerStack",
+        "stack": 3,
+        "config": {
+          "bonus": 7
+        }
+      },
+      "as": "live"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 60
+    },
+    {
+      "op": "tag",
+      "entity": 0,
+      "tag": "Status.Active",
+      "count": 1
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 97
+    },
+    {
+      "op": "update",
+      "entity": 0,
+      "slot": "live",
+      "live": {
+        "graph": "Graph.Formula.PerStack",
+        "stack": 2,
+        "config": {
+          "bonus": 7
+        }
+      }
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 87
+    },
+    {
+      "op": "tag",
+      "entity": 0,
+      "tag": "Status.Active",
+      "count": 0
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 60
+    }
+  ]
+}
