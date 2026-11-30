@@ -18,8 +18,11 @@ import { compileValueGraph, resolveOp } from './formulaCompiler.js';
 import { ContractError, issue } from './errors.js';
 import { strictArithmetic } from './float32.js';
 
-export const MODE_COMPUTED = 0;
-export const MODE_DIRECT = 1;
+import { buildSystems, buildLiveRunner } from './systems.js';
+import { codegenAvailable } from './codegen.js';
+import { MODE_COMPUTED, MODE_DIRECT } from './modes.js';
+
+export { MODE_COMPUTED, MODE_DIRECT };
 export const MAX_CHANNELS = 16;
 
 const DEFINITION_KEYS = ['mode', 'channels', 'calcGraph', 'variants', 'constraints', 'events', 'description'];
@@ -286,6 +289,7 @@ export function compileDefinitions(definitions, graphs = {}, options = {}) {
         },
       });
       program.configKeys = keys;
+      program.liveFn = buildLiveRunner(program, options.specialize !== false && codegenAvailable());
       magnitudePrograms.set(graphId, program);
       programs.push(program);
     } catch (error) {
@@ -340,7 +344,7 @@ export function compileDefinitions(definitions, graphs = {}, options = {}) {
   const tagConsumers = tagPaths.map(() => []);
   tagDeps.forEach((set, attrId) => { for (const tag of set) tagConsumers[tag].push(attrId); });
 
-  return {
+  const schema = {
     count,
     names,
     ids,
@@ -363,6 +367,14 @@ export function compileDefinitions(definitions, graphs = {}, options = {}) {
     programs,
     arithmetic: arith,
   };
+  // 每个属性一个批量系统；只有 Computed 属性和带约束的 Direct 属性才需要进重算，其余永远不会被标脏。
+  schema.systems = buildSystems(schema, { specialize: options.specialize });
+  schema.active = new Uint8Array(count);
+  names.forEach((name, attrId) => {
+    const bound = constraints[attrId];
+    schema.active[attrId] = modes[attrId] === MODE_COMPUTED || bound.hasMin || bound.hasMax || bound.clamp ? 1 : 0;
+  });
+  return schema;
 }
 
 /** schema 的可读摘要，给页面和导出报告用。 */
