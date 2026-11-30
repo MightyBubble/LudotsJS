@@ -1,0 +1,149 @@
+{
+  "name": "float32_rounding",
+  "title": "float32 舍入：2^24 加 1 回到 2^24，两条 +1 才生效；两档算术在这类输入上结果一致",
+  "arithmetic": "both",
+  "capacity": 2,
+  "graphs": {
+    "Graph.Formula.StandardStat": {
+      "id": "Graph.Formula.StandardStat",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "flat",
+          "op": "LoadChannelSum",
+          "channel": "flat"
+        },
+        {
+          "id": "add",
+          "op": "AddFloat"
+        },
+        {
+          "id": "pct",
+          "op": "LoadChannelSum",
+          "channel": "pct_add"
+        },
+        {
+          "id": "one",
+          "op": "ConstFloat",
+          "floatValue": 1
+        },
+        {
+          "id": "pctTotal",
+          "op": "AddFloat"
+        },
+        {
+          "id": "mul",
+          "op": "LoadChannelProduct",
+          "channel": "mul"
+        },
+        {
+          "id": "scaled",
+          "op": "MulFloat"
+        },
+        {
+          "id": "result",
+          "op": "MulFloat"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "base",
+          "to": "add",
+          "toPort": "a"
+        },
+        {
+          "from": "flat",
+          "to": "add",
+          "toPort": "b"
+        },
+        {
+          "from": "pct",
+          "to": "pctTotal",
+          "toPort": "a"
+        },
+        {
+          "from": "one",
+          "to": "pctTotal",
+          "toPort": "b"
+        },
+        {
+          "from": "add",
+          "to": "scaled",
+          "toPort": "a"
+        },
+        {
+          "from": "pctTotal",
+          "to": "scaled",
+          "toPort": "b"
+        },
+        {
+          "from": "scaled",
+          "to": "result",
+          "toPort": "a"
+        },
+        {
+          "from": "mul",
+          "to": "result",
+          "toPort": "b"
+        }
+      ]
+    }
+  },
+  "attributes": {
+    "Gold": {
+      "mode": "Computed",
+      "channels": {
+        "flat": {},
+        "pct_add": {},
+        "mul": {}
+      },
+      "calcGraph": "Graph.Formula.StandardStat"
+    }
+  },
+  "steps": [
+    {
+      "op": "spawn",
+      "entity": 0,
+      "base": {
+        "Gold": 16777216
+      }
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "Gold",
+      "channel": "flat",
+      "value": 1,
+      "as": "a"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Gold",
+      "current": 16777216
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "Gold",
+      "channel": "flat",
+      "value": 1,
+      "as": "b"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Gold",
+      "current": 16777218
+    }
+  ]
+}
