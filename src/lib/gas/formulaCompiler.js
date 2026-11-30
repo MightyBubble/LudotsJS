@@ -335,7 +335,7 @@ export function compileValueGraph(graph, options = {}) {
       problems.push(problem(`${nodes[index].id}.${port}`, `端口 ${nodes[index].id}.${port} 需要 ${type}，接进来的是 ${producedType}`, '换一个类型匹配的节点'));
       return -1;
     }
-    return regOf[producer];
+    return producer;
   };
 
   for (const index of order) {
@@ -374,7 +374,7 @@ export function compileValueGraph(graph, options = {}) {
 
   // 四、生成指令。每条指令是一个闭包：读寄存器，写寄存器，返回下一条指令的位置。
   // 带分支的图里，一个值只有在「所有能走到消费者的路径都经过生产者」时才有效，所以先算支配点。
-  const F = new Float32Array(MAX_FLOAT_REGISTERS);
+  const F = arith.strict ? new Float32Array(MAX_FLOAT_REGISTERS) : new Float64Array(MAX_FLOAT_REGISTERS);
   const B = new Uint8Array(MAX_BOOL_REGISTERS);
   const code = new Array(order.length + 1).fill(null);
   let ctx = null;
@@ -424,11 +424,11 @@ export function compileValueGraph(graph, options = {}) {
       const attributeId = 'attribute' in fields ? resolveName(node, 'attribute', deps.attributes) : 0;
       const tagId = 'tag' in fields ? resolveName(node, 'tag', deps.tags) : 0;
       const configId = 'configKey' in fields ? resolveName(node, 'configKey', deps.configKeys) : 0;
-      const inA = 'a' in valueSpec.inputs ? locateInput(index, 'a', valueSpec.inputs.a) : 0;
-      const inB = 'b' in valueSpec.inputs ? locateInput(index, 'b', valueSpec.inputs.b) : 0;
-      const inValue = 'value' in valueSpec.inputs ? locateInput(index, 'value', valueSpec.inputs.value) : 0;
-      const inMin = 'min' in valueSpec.inputs ? locateInput(index, 'min', T_FLOAT) : 0;
-      const inMax = 'max' in valueSpec.inputs ? locateInput(index, 'max', T_FLOAT) : 0;
+      const inA = 'a' in valueSpec.inputs ? regOf[locateInput(index, 'a', valueSpec.inputs.a)] : 0;
+      const inB = 'b' in valueSpec.inputs ? regOf[locateInput(index, 'b', valueSpec.inputs.b)] : 0;
+      const inValue = 'value' in valueSpec.inputs ? regOf[locateInput(index, 'value', valueSpec.inputs.value)] : 0;
+      const inMin = 'min' in valueSpec.inputs ? regOf[locateInput(index, 'min', T_FLOAT)] : 0;
+      const inMax = 'max' in valueSpec.inputs ? regOf[locateInput(index, 'max', T_FLOAT)] : 0;
       if (problems.length) continue;
       const d = regOf[index];
       let step;
@@ -483,7 +483,7 @@ export function compileValueGraph(graph, options = {}) {
       const to = pcOf[nextIndex];
       code[pc] = () => to;
     } else if (controlSpec.control === 'branch') {
-      const condition = locateInput(index, 'condition', T_BOOL);
+      const condition = regOf[locateInput(index, 'condition', T_BOOL)];
       if (outs.has('next')) problems.push(problem(`${node.id}`, 'BranchBool 只能用 true / false 端口', '把 next 改成 true 或 false'));
       const trueIndex = outs.get('true');
       const falseIndex = outs.get('false');
@@ -494,7 +494,7 @@ export function compileValueGraph(graph, options = {}) {
       code[pc] = () => (B[condition] ? whenTrue : whenFalse);
     } else if (controlSpec.control === 'halt') {
       const wantsBool = controlSpec.result === T_BOOL;
-      const value = locateInput(index, 'value', controlSpec.result);
+      const value = regOf[locateInput(index, 'value', controlSpec.result)];
       if (kind === 'Validation' && !wantsBool) problems.push(problem(`${node.id}`, 'Validation 图必须返回布尔', '用 HaltReturnBool 结束'));
       if (kind === 'Formula' && wantsBool) problems.push(problem(`${node.id}`, 'Formula 图必须返回数值', '用 HaltReturnFloat 结束'));
       if (problems.length) continue;
@@ -528,6 +528,44 @@ export function compileValueGraph(graph, options = {}) {
     }
   }
 
+  // 给代码生成留一份解析后的图：名字都已经解析成整数，输入记的是生产者节点的下标。
+  const positionOf = new Map(order.map((index, pc) => [index, pc]));
+  const nextOf = (index, outs) => {
+    const explicit = outs.get('next');
+    if (explicit !== undefined) return explicit;
+    if (hasControl) return -1;
+    const following = positionOf.get(index) + 1;
+    return following < order.length ? order[following] : -1;
+  };
+  const ir = nodes.map((node, index) => {
+    const name = resolveOp(node);
+    const spec = VALUE_GRAPH_OPS[name];
+    const outs = controlOut[index];
+    if (spec) {
+      const fields = spec.fields || {};
+      const entry = { op: name, out: spec.out, next: nextOf(index, outs) };
+      for (const port in spec.inputs) {
+        const producer = producerOf.get(`${index}:${port}`);
+        if (producer !== undefined) entry[port] = producer;
+      }
+      if ('channel' in fields) entry.channel = resolve.channel ? resolve.channel(node.channel) : -1;
+      if ('attribute' in fields) entry.attribute = resolve.attribute ? resolve.attribute(node.attribute) : -1;
+      if ('tag' in fields) entry.tag = resolve.tag ? resolve.tag(node.tag) : -1;
+      if ('configKey' in fields) entry.config = resolve.configKey ? resolve.configKey(node.configKey) : -1;
+      if (name === 'ConstFloat') entry.constFloat = Math.fround(node.floatValue);
+      if (name === 'ConstBool') entry.constBool = node.boolValue;
+      return entry;
+    }
+    return {
+      op: name,
+      next: nextOf(index, outs),
+      trueIdx: outs.get('true') ?? -1,
+      falseIdx: outs.get('false') ?? -1,
+      condition: producerOf.get(`${index}:condition`) ?? -1,
+      value: producerOf.get(`${index}:value`) ?? (incoming[index].length === 1 ? incoming[index][0].from : -1),
+    };
+  });
+
   return {
     id: graphId,
     kind,
@@ -535,6 +573,8 @@ export function compileValueGraph(graph, options = {}) {
     deps,
     usedOps: [...usedOps],
     stats: { instructions: codeLength, floatRegisters: floatCount, boolRegisters: boolCount },
+    arithmetic: arith,
+    ir: { nodes: ir, entry: order[0], hasControl, implicitReturn: !hasControl && lastIsValue ? lastIndex : -1 },
     run(value) {
       ctx = value;
       let pc = 0;
