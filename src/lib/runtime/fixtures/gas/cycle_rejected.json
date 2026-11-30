@@ -1,0 +1,139 @@
+{
+  "name": "cycle_rejected",
+  "title": "属性互相读取：装载失败并点名成环的属性",
+  "attributes": {
+    "A": {
+      "mode": "Computed",
+      "calcGraph": "Graph.Formula.ReadsB"
+    },
+    "B": {
+      "mode": "Computed",
+      "calcGraph": "Graph.Formula.ReadsA"
+    }
+  },
+  "graphs": {
+    "Graph.Formula.ReadsB": {
+      "id": "Graph.Formula.ReadsB",
+      "kind": "Formula",
+      "entry": "base",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "other",
+          "op": "LoadSelfAttribute",
+          "attribute": "B"
+        },
+        {
+          "id": "sum",
+          "op": "AddFloat"
+        },
+        {
+          "id": "ret",
+          "op": "HaltReturnFloat"
+        }
+      ],
+      "controlEdges": [
+        {
+          "from": "base",
+          "fromPort": "next",
+          "to": "other"
+        },
+        {
+          "from": "other",
+          "fromPort": "next",
+          "to": "sum"
+        },
+        {
+          "from": "sum",
+          "fromPort": "next",
+          "to": "ret"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "base",
+          "to": "sum",
+          "toPort": "a"
+        },
+        {
+          "from": "other",
+          "to": "sum",
+          "toPort": "b"
+        },
+        {
+          "from": "sum",
+          "to": "ret",
+          "toPort": "value"
+        }
+      ]
+    },
+    "Graph.Formula.ReadsA": {
+      "id": "Graph.Formula.ReadsA",
+      "kind": "Formula",
+      "entry": "base",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "other",
+          "op": "LoadSelfAttribute",
+          "attribute": "A"
+        },
+        {
+          "id": "sum",
+          "op": "AddFloat"
+        },
+        {
+          "id": "ret",
+          "op": "HaltReturnFloat"
+        }
+      ],
+      "controlEdges": [
+        {
+          "from": "base",
+          "fromPort": "next",
+          "to": "other"
+        },
+        {
+          "from": "other",
+          "fromPort": "next",
+          "to": "sum"
+        },
+        {
+          "from": "sum",
+          "fromPort": "next",
+          "to": "ret"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "base",
+          "to": "sum",
+          "toPort": "a"
+        },
+        {
+          "from": "other",
+          "to": "sum",
+          "toPort": "b"
+        },
+        {
+          "from": "sum",
+          "to": "ret",
+          "toPort": "value"
+        }
+      ]
+    }
+  },
+  "expectCompileError": {
+    "code": "GAS.ATTRIBUTES.ERR.DependencyCycle",
+    "messageIncludes": [
+      "A",
+      "B"
+    ]
+  }
+}
