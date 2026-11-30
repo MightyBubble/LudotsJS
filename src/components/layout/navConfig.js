@@ -1,6 +1,6 @@
 import {
   Edit3, Zap, KeyRound, Sparkles, Layers, GitBranch, Calculator, Box, Gamepad2,
-  Link as LinkIcon, Globe, Settings, Shield, CheckSquare, Table, Network, BookOpen, Wand2,
+  Link as LinkIcon, Globe, Settings, Shield, CheckSquare, Table, Table2, Network, BookOpen, Wand2,
   Image as ImageIcon, Film, FolderKanban, Users, Activity, Search, ListTree, Map as MapIcon, PanelsTopLeft, Crosshair,
 } from 'lucide-react';
 
@@ -126,6 +126,7 @@ export const NAV_GROUPS = [
     label: '运行时对齐',
     items: [
       { page: 'RuntimeDivergenceEditor', label: '分叉台账', icon: GitBranch },
+      { page: 'AlignmentMatrix', label: '对齐矩阵', icon: Table2 },
     ],
   },
   {
