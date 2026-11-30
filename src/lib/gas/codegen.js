@@ -29,7 +29,6 @@ let available;
 export function codegenAvailable() {
   if (available === undefined) {
     try {
-      // eslint-disable-next-line no-new-func
       new Function('return 1');
       available = true;
     } catch (error) {
@@ -40,7 +39,6 @@ export function codegenAvailable() {
 }
 
 export function compileGenerated(parameters, body) {
-  // eslint-disable-next-line no-new-func
   return new Function(...parameters, body);
 }
 
