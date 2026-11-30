@@ -8,6 +8,7 @@
  * 环境变量 LUDOTS_BENCH_ENTITIES 可改实体数。
  */
 import { compileDefinitions } from './definitions.js';
+import { fastArithmetic } from './float32.js';
 import {
   createWorld, spawnEntity, initBase, addContribution, updateContribution, removeContribution,
   setTagCount, recomputeDirty, resetStats, readCurrent,
@@ -83,7 +84,10 @@ function buildSchema() {
   attributes.MaxHealth = { mode: 'Computed', channels: CHANNELS, calcGraph: 'Graph.Formula.StandardStat' };
   attributes.Health = { mode: 'Direct', constraints: { min: { const: 0 }, max: { attribute: 'MaxHealth' } } };
   const graphs = { [standardStat.id]: standardStat, 'Graph.Formula.SumOfFive': sumOfFive(), [blessedBonus.id]: blessedBonus, [perStack.id]: perStack };
-  return compileDefinitions(attributes, graphs, { magnitudeGraphIds: ['Graph.Formula.PerStack'] });
+  // LUDOTS_BENCH_GENERIC=1 时走通用的批量路径，用来和生成的特化系统对比。
+  const options = { magnitudeGraphIds: ['Graph.Formula.PerStack'], specialize: process.env.LUDOTS_BENCH_GENERIC !== '1' };
+  if (process.env.LUDOTS_BENCH_FAST === '1') options.arithmetic = fastArithmetic;
+  return compileDefinitions(attributes, graphs, options);
 }
 
 function buildWorld(schema) {
@@ -180,6 +184,6 @@ function updateStack(world, e, stack) {
 }
 
 const sample = readCurrent(world, 0, id('Stat00'));
-console.log(`LudotsJS 聚合器基准：${ENTITIES} 个实体 × ${schema.count} 个属性（${COMPUTED_COUNT + 2} 个 Computed，1 个 Direct），每拍中位数，${ROUNDS} 轮`);
+console.log(`LudotsJS 聚合器基准：${ENTITIES} 个实体 × ${schema.count} 个属性（${COMPUTED_COUNT + 2} 个 Computed，1 个 Direct），每拍中位数，${ROUNDS} 轮，${process.env.LUDOTS_BENCH_GENERIC === '1' ? '通用路径' : '特化系统'}`);
 console.table(rows);
 console.log(`校验：Stat00 = ${sample}，node ${process.version}，${process.platform}/${process.arch}`);
