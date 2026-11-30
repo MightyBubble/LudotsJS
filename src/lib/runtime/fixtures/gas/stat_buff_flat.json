@@ -1,0 +1,214 @@
+{
+  "name": "stat_buff_flat",
+  "title": "计算型属性的标准公式：(底数 + Σ固定值) × (1 + Σ百分比) × Π乘数；移除贡献后回落",
+  "arithmetic": "strict",
+  "capacity": 2,
+  "graphs": {
+    "Graph.Formula.StandardStat": {
+      "id": "Graph.Formula.StandardStat",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "flat",
+          "op": "LoadChannelSum",
+          "channel": "flat"
+        },
+        {
+          "id": "add",
+          "op": "AddFloat"
+        },
+        {
+          "id": "pct",
+          "op": "LoadChannelSum",
+          "channel": "pct_add"
+        },
+        {
+          "id": "one",
+          "op": "ConstFloat",
+          "floatValue": 1
+        },
+        {
+          "id": "pctTotal",
+          "op": "AddFloat"
+        },
+        {
+          "id": "mul",
+          "op": "LoadChannelProduct",
+          "channel": "mul"
+        },
+        {
+          "id": "scaled",
+          "op": "MulFloat"
+        },
+        {
+          "id": "result",
+          "op": "MulFloat"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "base",
+          "to": "add",
+          "toPort": "a"
+        },
+        {
+          "from": "flat",
+          "to": "add",
+          "toPort": "b"
+        },
+        {
+          "from": "pct",
+          "to": "pctTotal",
+          "toPort": "a"
+        },
+        {
+          "from": "one",
+          "to": "pctTotal",
+          "toPort": "b"
+        },
+        {
+          "from": "add",
+          "to": "scaled",
+          "toPort": "a"
+        },
+        {
+          "from": "pctTotal",
+          "to": "scaled",
+          "toPort": "b"
+        },
+        {
+          "from": "scaled",
+          "to": "result",
+          "toPort": "a"
+        },
+        {
+          "from": "mul",
+          "to": "result",
+          "toPort": "b"
+        }
+      ]
+    }
+  },
+  "attributes": {
+    "AttackPower": {
+      "mode": "Computed",
+      "channels": {
+        "flat": {},
+        "pct_add": {},
+        "mul": {}
+      },
+      "calcGraph": "Graph.Formula.StandardStat"
+    }
+  },
+  "steps": [
+    {
+      "op": "spawn",
+      "entity": 0,
+      "base": {
+        "AttackPower": 100
+      }
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 100
+    },
+    {
+      "op": "resetStats"
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "channel": "flat",
+      "value": 20,
+      "as": "buff"
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "channel": "pct_add",
+      "value": 0.5,
+      "as": "pct"
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "channel": "mul",
+      "value": 1.1,
+      "as": "mul"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 198
+    },
+    {
+      "op": "expectRecomputed",
+      "attributes": 1,
+      "entities": 1
+    },
+    {
+      "op": "remove",
+      "entity": 0,
+      "slot": "mul"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 180
+    },
+    {
+      "op": "remove",
+      "entity": 0,
+      "slot": "buff"
+    },
+    {
+      "op": "remove",
+      "entity": 0,
+      "slot": "pct"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 100
+    },
+    {
+      "op": "expectNoEvents"
+    },
+    {
+      "op": "expectError",
+      "code": "GAS.ATTR.ERR.WriteCurrentOnComputed"
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "value": 5
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "AttackPower",
+      "current": 100
+    }
+  ]
+}
