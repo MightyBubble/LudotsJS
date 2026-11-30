@@ -1,0 +1,219 @@
+{
+  "name": "undying_clamp",
+  "title": "钳制图：带不死标签时致死伤害保底 1 点，标签消失后恢复",
+  "arithmetic": "strict",
+  "capacity": 2,
+  "graphs": {
+    "Graph.Formula.UndyingClamp": {
+      "id": "Graph.Formula.UndyingClamp",
+      "kind": "Formula",
+      "entry": "undying",
+      "nodes": [
+        {
+          "id": "undying",
+          "op": "GetSelfTagCount",
+          "tag": "Status.Undying"
+        },
+        {
+          "id": "zero",
+          "op": "ConstFloat",
+          "floatValue": 0
+        },
+        {
+          "id": "one",
+          "op": "ConstFloat",
+          "floatValue": 1
+        },
+        {
+          "id": "has",
+          "op": "CompareGtFloat"
+        },
+        {
+          "id": "proposed",
+          "op": "LoadProposedValue"
+        },
+        {
+          "id": "floored",
+          "op": "MaxFloat"
+        },
+        {
+          "id": "br",
+          "op": "BranchBool"
+        },
+        {
+          "id": "retFloor",
+          "op": "HaltReturnFloat"
+        },
+        {
+          "id": "retRaw",
+          "op": "HaltReturnFloat"
+        }
+      ],
+      "controlEdges": [
+        {
+          "from": "undying",
+          "fromPort": "next",
+          "to": "zero"
+        },
+        {
+          "from": "zero",
+          "fromPort": "next",
+          "to": "one"
+        },
+        {
+          "from": "one",
+          "fromPort": "next",
+          "to": "has"
+        },
+        {
+          "from": "has",
+          "fromPort": "next",
+          "to": "proposed"
+        },
+        {
+          "from": "proposed",
+          "fromPort": "next",
+          "to": "floored"
+        },
+        {
+          "from": "floored",
+          "fromPort": "next",
+          "to": "br"
+        },
+        {
+          "from": "br",
+          "fromPort": "true",
+          "to": "retFloor"
+        },
+        {
+          "from": "br",
+          "fromPort": "false",
+          "to": "retRaw"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "undying",
+          "to": "has",
+          "toPort": "a"
+        },
+        {
+          "from": "zero",
+          "to": "has",
+          "toPort": "b"
+        },
+        {
+          "from": "has",
+          "to": "br",
+          "toPort": "condition"
+        },
+        {
+          "from": "proposed",
+          "to": "floored",
+          "toPort": "a"
+        },
+        {
+          "from": "one",
+          "to": "floored",
+          "toPort": "b"
+        },
+        {
+          "from": "floored",
+          "to": "retFloor",
+          "toPort": "value"
+        },
+        {
+          "from": "proposed",
+          "to": "retRaw",
+          "toPort": "value"
+        }
+      ]
+    }
+  },
+  "attributes": {
+    "Health": {
+      "mode": "Direct",
+      "constraints": {
+        "min": {
+          "const": 0
+        },
+        "clampGraph": "Graph.Formula.UndyingClamp"
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "spawn",
+      "entity": 0,
+      "base": {
+        "Health": 100
+      }
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": -30
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 0
+    },
+    {
+      "op": "tag",
+      "entity": 0,
+      "tag": "Status.Undying",
+      "count": 1
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 1
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": -30
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 1
+    },
+    {
+      "op": "tag",
+      "entity": 0,
+      "tag": "Status.Undying",
+      "count": 0
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 1
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": -30
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 0
+    }
+  ]
+}
