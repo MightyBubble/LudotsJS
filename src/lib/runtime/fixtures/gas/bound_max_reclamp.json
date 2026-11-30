@@ -1,0 +1,224 @@
+{
+  "name": "bound_max_reclamp",
+  "title": "直写属性的上限绑到另一个属性：上限变化时同拍重新钳制；直写按当前已结算的上限截断",
+  "arithmetic": "strict",
+  "capacity": 2,
+  "graphs": {
+    "Graph.Formula.StandardStat": {
+      "id": "Graph.Formula.StandardStat",
+      "nodes": [
+        {
+          "id": "base",
+          "op": "LoadAttrBase"
+        },
+        {
+          "id": "flat",
+          "op": "LoadChannelSum",
+          "channel": "flat"
+        },
+        {
+          "id": "add",
+          "op": "AddFloat"
+        },
+        {
+          "id": "pct",
+          "op": "LoadChannelSum",
+          "channel": "pct_add"
+        },
+        {
+          "id": "one",
+          "op": "ConstFloat",
+          "floatValue": 1
+        },
+        {
+          "id": "pctTotal",
+          "op": "AddFloat"
+        },
+        {
+          "id": "mul",
+          "op": "LoadChannelProduct",
+          "channel": "mul"
+        },
+        {
+          "id": "scaled",
+          "op": "MulFloat"
+        },
+        {
+          "id": "result",
+          "op": "MulFloat"
+        }
+      ],
+      "valueEdges": [
+        {
+          "from": "base",
+          "to": "add",
+          "toPort": "a"
+        },
+        {
+          "from": "flat",
+          "to": "add",
+          "toPort": "b"
+        },
+        {
+          "from": "pct",
+          "to": "pctTotal",
+          "toPort": "a"
+        },
+        {
+          "from": "one",
+          "to": "pctTotal",
+          "toPort": "b"
+        },
+        {
+          "from": "add",
+          "to": "scaled",
+          "toPort": "a"
+        },
+        {
+          "from": "pctTotal",
+          "to": "scaled",
+          "toPort": "b"
+        },
+        {
+          "from": "scaled",
+          "to": "result",
+          "toPort": "a"
+        },
+        {
+          "from": "mul",
+          "to": "result",
+          "toPort": "b"
+        }
+      ]
+    }
+  },
+  "attributes": {
+    "Health": {
+      "mode": "Direct",
+      "constraints": {
+        "min": {
+          "const": 0
+        },
+        "max": {
+          "attribute": "MaxHealth"
+        }
+      },
+      "events": {
+        "onChange": "Event.Attr.HealthChanged"
+      }
+    },
+    "MaxHealth": {
+      "mode": "Computed",
+      "channels": {
+        "flat": {},
+        "pct_add": {},
+        "mul": {}
+      },
+      "calcGraph": "Graph.Formula.StandardStat"
+    }
+  },
+  "steps": [
+    {
+      "op": "spawn",
+      "entity": 0,
+      "base": {
+        "Health": 100,
+        "MaxHealth": 100
+      }
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": 150
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 100
+    },
+    {
+      "op": "contribute",
+      "entity": 0,
+      "attribute": "MaxHealth",
+      "channel": "flat",
+      "value": 50,
+      "as": "maxUp"
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": 130
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 100
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "MaxHealth",
+      "current": 150
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 100
+    },
+    {
+      "op": "write",
+      "entity": 0,
+      "attribute": "Health",
+      "value": 130
+    },
+    {
+      "op": "remove",
+      "entity": 0,
+      "slot": "maxUp"
+    },
+    {
+      "op": "settle"
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "MaxHealth",
+      "current": 100
+    },
+    {
+      "op": "expect",
+      "entity": 0,
+      "attribute": "Health",
+      "current": 100
+    },
+    {
+      "op": "expectEvents",
+      "events": [
+        [
+          0,
+          "Health",
+          100,
+          130,
+          "Event.Attr.HealthChanged",
+          null
+        ],
+        [
+          0,
+          "Health",
+          130,
+          100,
+          "Event.Attr.HealthChanged",
+          null
+        ]
+      ]
+    }
+  ]
+}
