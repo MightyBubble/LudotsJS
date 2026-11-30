@@ -47,6 +47,7 @@
  *
  * The mainPage value must match a key in the PAGES object exactly.
  */
+import AlignmentMatrix from './pages/AlignmentMatrix';
 import AttributeEditor from './pages/AttributeEditor';
 import AttributeModifiers from './pages/AttributeModifiers';
 import ConditionEditor from './pages/ConditionEditor';
@@ -76,6 +77,7 @@ import __Layout from './Layout.jsx';
 
 
 export const PAGES = {
+    "AlignmentMatrix": AlignmentMatrix,
     "AttributeEditor": AttributeEditor,
     "AttributeModifiers": AttributeModifiers,
     "ConditionEditor": ConditionEditor,
