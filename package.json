@@ -9,7 +9,9 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p ./jsconfig.json",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test \"src/lib/**/*.test.js\"",
+    "bench": "node --expose-gc src/lib/gas/bench.js"
   },
   "dependencies": {
     "@base44/sdk": "^0.8.64",
