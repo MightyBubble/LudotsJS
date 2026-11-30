@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Table2, Play, Download, ShieldCheck, AlertTriangle, Info } from 'lucide-react';
+import { Play, Download, AlertTriangle, Info, ShieldCheck } from 'lucide-react';
 import PageActions from '@/components/shell/PageActions';
 import { SearchBox, ToolButton } from '@/components/shell/ui';
 import { Section } from '@/components/ludots/ui';
