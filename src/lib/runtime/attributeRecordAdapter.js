@@ -18,6 +18,14 @@ export function normalizeAttributeRecord(rec) {
   const constraints = rec?.constraints && typeof rec.constraints === 'object'
     ? rec.constraints
     : {};
+// 作者态允许数字或 { attr } 简写；统一归一成引擎合同形状 { const } / { attribute }。
+const normalizeBound = (bound) => {
+  if (bound === null || bound === undefined || bound === '') return null;
+  if (typeof bound === 'object' && bound.attr !== undefined) return { attribute: bound.attr };
+  if (typeof bound === 'object' && ('const' in bound || 'attribute' in bound)) return bound;
+  const num = Number(bound);
+  return Number.isFinite(num) ? { const: num } : null;
+};
   const events = rec?.events && typeof rec.events === 'object'
     ? rec.events
     : { on_change: '', rules: [] };
@@ -36,9 +44,9 @@ export function normalizeAttributeRecord(rec) {
     calc_graph_id,
     variants,
     constraints: {
-      min: constraints.min ?? null,
-      max: constraints.max ?? null,
-      clamp_graph_id: constraints.clamp_graph_id || '',
+      min: normalizeBound(constraints.min),
+      max: normalizeBound(constraints.max),
+      clamp_graph_id: constraints.clamp_graph_id || constraints.clampGraph || '',
     },
     events: {
       on_change: events.on_change || '',
@@ -107,16 +115,15 @@ export function buildSchemaInputsFromRecords(attributeRecords, dataGraphRecords 
     const ev = {};
     if (rec.events.on_change) ev.onChange = rec.events.on_change;
     if (rec.events.rules.length > 0) {
-      ev.rules = rec.events.rules
-        .filter((r) => r?.name && r?.event_tag && r?.validation_graph_id)
-        .map((r) => ({
-          name: r.name,
-          eventTag: r.event_tag,
-          graph: r.validation_graph_id,
-          params: r.params || {},
-        }));
+      // 引擎合同：rules 是以规则名为键的字典，规则图字段叫 conditionGraph。
+      ev.rules = {};
+      for (const r of rec.events.rules) {
+        if (!r?.name || !r?.event_tag || !r?.validation_graph_id) continue;
+        ev.rules[r.name] = { conditionGraph: r.validation_graph_id, eventTag: r.event_tag, params: r.params || {} };
+      }
+      if (Object.keys(ev.rules).length === 0) delete ev.rules;
     }
-    if (ev.onChange || (ev.rules && ev.rules.length > 0)) def.events = ev;
+    if (ev.onChange || ev.rules) def.events = ev;
 
     definitions[rec.attribute_id] = def;
   }
