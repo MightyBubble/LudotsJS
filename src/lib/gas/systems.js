@@ -47,8 +47,6 @@ const LOOP_HEAD = [
   'for (let k = 0; k < n; k++) {',
   '  const e = DL[lb + k];',
   '  if (Q[q0 + e] === 0) continue;',
-  '  Q[q0 + e] = 0; done++;',
-  '  if (PE[e] !== passId) { PE[e] = passId; ST.recomputedEntities++; }',
   '  const o = e * A, cs = e * MC * 4, cu = cs + U[e] * 4;',
 ];
 
@@ -84,6 +82,8 @@ function constraints(bound) {
 
 function propagate(dependents) {
   return [
+    '  Q[q0 + e] = 0; done++;',
+    '  if (PE[e] !== passId) { PE[e] = passId; ST.recomputedEntities++; }',
     '  if (out !== old) {',
     '    CUR[o + ATTR] = out;',
     '    if (REC) { CE[chn] = e; CA[chn] = ATTR; CO[chn] = old; CN[chn] = out; chn++; }',
