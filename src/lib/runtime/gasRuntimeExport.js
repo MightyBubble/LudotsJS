@@ -13,9 +13,9 @@ import { ContractError, issue } from '../gas/errors.js';
 import { toEngineGraph } from './graphAdapter.js';
 import { CORE_GRAPHS } from './coreGraphs.js';
 
-export const ATTRIBUTE_EXPORT_KEYS = ['mode', 'channels', 'calcGraph', 'variants', 'constraints', 'events'];
+export const ATTRIBUTE_EXPORT_KEYS = ['name', 'description', 'defaultBaseValue', 'mode', 'channels', 'calcGraph', 'variants', 'constraints', 'events'];
 export const EFFECT_PASSTHROUGH_FIELDS = [
-  'tags', 'presetType', 'lifetime', 'participatesInResponse', 'expireCondition', 'duration', 'targetQuery', 'targetFilter',
+  'categories', 'tags', 'presetType', 'lifetime', 'participatesInResponse', 'expireCondition', 'duration', 'targetQuery', 'targetFilter',
   'targetDispatch', 'projectile', 'unitCreation', 'displacement', 'relation', 'revealArea', 'submitOrderFromBlackboard',
   'progression', 'phaseGraphs', 'phaseListeners', 'configParams', 'grantedTags', 'stack',
 ];
