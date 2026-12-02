@@ -481,15 +481,93 @@ export default function AttributeEditorPage() {
             </Section>
 
             <Section title="事件派发（events）">
-              <div>
-                <label className="text-xs text-muted-foreground">值变化事件标签（on_change）</label>
-                <Input
-                  placeholder="例如：Event.Attr.HealthChanged"
-                  value={draft.events.on_change}
-                  onChange={(e) =>
-                    setDraft({ ...draft, events: { ...draft.events, on_change: e.target.value } })
-                  }
-                />
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs text-muted-foreground">值变化事件标签（on_change）</label>
+                  <Input
+                    placeholder="例如：Event.Attr.HealthChanged"
+                    value={draft.events.on_change}
+                    onChange={(e) =>
+                      setDraft({ ...draft, events: { ...draft.events, on_change: e.target.value } })
+                    }
+                  />
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs text-muted-foreground">阈值 / 跃迁规则（events.rules）</label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          events: {
+                            ...draft.events,
+                            rules: [
+                              ...(draft.events.rules || []),
+                              { name: `Rule${(draft.events.rules || []).length + 1}`, event_tag: "", validation_graph_id: allGraphIds[0] || "", params: {} },
+                            ],
+                          },
+                        })
+                      }
+                    >
+                      <Plus className="w-3.5 h-3.5 mr-1" /> 添加规则
+                    </Button>
+                  </div>
+                  {(draft.events.rules || []).map((rule, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center border rounded p-2">
+                      <Input
+                        className="col-span-3 h-8 text-xs"
+                        placeholder="规则名"
+                        value={rule.name || ""}
+                        onChange={(e) => {
+                          const rules = [...draft.events.rules];
+                          rules[idx] = { ...rule, name: e.target.value };
+                          setDraft({ ...draft, events: { ...draft.events, rules } });
+                        }}
+                      />
+                      <Input
+                        className="col-span-4 h-8 text-xs font-mono"
+                        placeholder="事件标签（event_tag）"
+                        value={rule.event_tag || ""}
+                        onChange={(e) => {
+                          const rules = [...draft.events.rules];
+                          rules[idx] = { ...rule, event_tag: e.target.value };
+                          setDraft({ ...draft, events: { ...draft.events, rules } });
+                        }}
+                      />
+                      <Select
+                        value={rule.validation_graph_id || "__none__"}
+                        onValueChange={(v) => {
+                          const rules = [...draft.events.rules];
+                          rules[idx] = { ...rule, validation_graph_id: v === "__none__" ? "" : v };
+                          setDraft({ ...draft, events: { ...draft.events, rules } });
+                        }}
+                      >
+                        <SelectTrigger className="col-span-4 h-8 text-xs"><SelectValue placeholder="选择 Validation 图" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">未选择</SelectItem>
+                          {allGraphIds.map((gid) => (
+                            <SelectItem key={gid} value={gid}>{gid}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="col-span-1 h-8 w-8 text-destructive"
+                        onClick={() => {
+                          const rules = draft.events.rules.filter((_, i) => i !== idx);
+                          setDraft({ ...draft, events: { ...draft.events, rules } });
+                        }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
               </div>
             </Section>
           </div>
