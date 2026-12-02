@@ -132,3 +132,64 @@ test('EffectRuntime：周期扣血 + GrantedTags（不死标签保底 1 血，�
   pipeline.step(1);
   assert.equal(readCurrent(world, hero, hp), 0);
 });
+
+test('EffectRuntime：图幅度 Snapshot（施加时快照）与 Live（动态追踪）语义区分', () => {
+  const graphs = {
+    ...CORE_GRAPHS,
+    'Mod.Graph.FromMaxHp': {
+      id: 'Mod.Graph.FromMaxHp',
+      kind: 'Formula',
+      nodes: [
+        { id: 'hp', op: 'LoadSelfAttribute', attribute: 'MaxHealth' },
+        { id: 'k', op: 'ConstFloat', floatValue: 0.1 },
+        { id: 'mul', op: 'MulFloat' },
+      ],
+      valueEdges: [
+        { from: 'hp', to: 'mul', toPort: 'a' },
+        { from: 'k', to: 'mul', toPort: 'b' },
+      ],
+    },
+  };
+  const defs = {
+    MaxHealth: { mode: 'Computed', channels: STANDARD_CHANNELS, calcGraph: STANDARD_STAT_GRAPH_ID },
+    Attack: { mode: 'Computed', channels: STANDARD_CHANNELS, calcGraph: STANDARD_STAT_GRAPH_ID },
+  };
+  const schema = compileDefinitions(defs, graphs, { magnitudeGraphIds: ['Mod.Graph.FromMaxHp'] });
+  const world = createWorld(schema, 4);
+  const maxHp = schema.ids.get('MaxHealth');
+  const atk = schema.ids.get('Attack');
+  const runtime = createEffectRuntime(world);
+  const pipeline = createSystemGroup('GAS', [
+    createEffectLifetimeSystem(runtime),
+    createAttributeAggregatorSystem(world),
+  ]);
+
+  const hero = createGasEntity(world);
+  const init = new Array(schema.count).fill(0);
+  init[maxHp] = 100;
+  init[atk] = 50;
+  initBase(world, hero, init);
+  pipeline.step(0);
+
+  runtime.applyEffect(hero, {
+    id: 'Effect.SnapBuff',
+    lifetime: 'Infinite',
+    modifiers: [{ attribute: 'Attack', channel: 'flat', eval: 'Snapshot', source: { graph: 'Mod.Graph.FromMaxHp' } }],
+  });
+  runtime.applyEffect(hero, {
+    id: 'Effect.LiveBuff',
+    lifetime: 'Infinite',
+    modifiers: [{ attribute: 'Attack', channel: 'flat', eval: 'Live', source: { graph: 'Mod.Graph.FromMaxHp' } }],
+  });
+  pipeline.step(1);
+  assert.equal(readCurrent(world, hero, atk), 70);
+
+  runtime.applyEffect(hero, {
+    id: 'Effect.MaxHpUp',
+    lifetime: 'Infinite',
+    modifiers: [{ attribute: 'MaxHealth', channel: 'flat', source: { const: 100 } }],
+  });
+  pipeline.step(1);
+  assert.equal(readCurrent(world, hero, maxHp), 200);
+  assert.equal(readCurrent(world, hero, atk), 80);
+});
