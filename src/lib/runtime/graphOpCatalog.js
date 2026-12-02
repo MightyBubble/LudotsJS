@@ -1,5 +1,5 @@
 /**
- * 全量图算子目录（自动从 Ludots C# GraphOpDescriptorTable.Data.cs 与 GraphOps.cs 同步，叠加最终方案 Formula 算子）。
+ * 全量图算子目录（从 Ludots C# GraphOpDescriptorTable.Data.cs 与 GraphOps.cs 精确解析，叠加最终方案 Formula 算子）。
  * 供 LudotsJS 图编辑器按 GraphKind 自动过滤节点面板，并在编译/导出前拦截越界算子。
  */
 import { VALUE_GRAPH_OPS, CONTROL_GRAPH_OPS } from '../gas/formulaCompiler.js';
@@ -13,6 +13,8 @@ export const GRAPH_KINDS = Object.freeze([
   'Script',
   'TriggerGraph',
 ]);
+
+export const CSHARP_OP_STATS = Object.freeze({ enumTotal: 217, descriptorRegistered: 171, unregistered: 46 });
 
 const CSHARP_CATALOG = {
   "ConstBool": {
@@ -1251,7 +1253,10 @@ const CSHARP_CATALOG = {
     "op": "ModifyAttributeSet",
     "code": 465,
     "csharp": "confirmed",
-    "authorableKinds": [],
+    "authorableKinds": [
+      "Effect",
+      "TriggerGraph"
+    ],
     "outputType": "Void",
     "queryOutputType": "Void",
     "worldSideEffect": false,
