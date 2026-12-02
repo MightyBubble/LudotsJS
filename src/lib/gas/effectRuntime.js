@@ -19,7 +19,9 @@ import {
   removeContribution,
   setTagCount,
   readTagCount,
+  entityViews,
 } from './aggregator.js';
+import { FORMULA_SKIP } from './formulaCompiler.js';
 import { ContractError, issue } from './errors.js';
 
 const fail = (code, message, field_path, fix) => {
@@ -84,8 +86,25 @@ export function createEffectRuntime(world) {
         const program = world.schema.magnitudePrograms.get(m.source.graph);
         if (!program) fail('GAS.EFFECT.ERR.UnknownMagnitudeGraph', `找不到幅度图「${m.source.graph}」。`, 'modifiers', '编译 schema 时通过 magnitudeGraphIds 注册');
         const cfg = Array.isArray(m.config) ? m.config : [];
-        contribSlot = addContribution(world, slot, attrId, chIndex, { program, stack: stackCount, config: cfg });
-        mounted.push({ contribSlot, kind: 'live', program, config: cfg });
+        if (m.eval === 'Snapshot') {
+          // Snapshot：施加时求值一次并固化为常量贡献；返回 FORMULA_SKIP 则本次不挂槽位。
+          const views = entityViews(world, slot);
+          const ctx = world.ctx;
+          ctx.selfBase = views.base;
+          ctx.selfCurrent = views.current;
+          ctx.tagCounts = views.tags;
+          ctx.stackCount = stackCount;
+          for (let c = 0; c < 3; c++) world.liveConfig[c] = c < cfg.length ? cfg[c] : 0;
+          ctx.config = world.liveConfig;
+          const snapVal = program.run(ctx);
+          if (snapVal !== FORMULA_SKIP) {
+            contribSlot = addContribution(world, slot, attrId, chIndex, snapVal);
+            mounted.push({ contribSlot, kind: 'snapshot', baseValue: snapVal });
+          }
+        } else {
+          contribSlot = addContribution(world, slot, attrId, chIndex, { program, stack: stackCount, config: cfg });
+          mounted.push({ contribSlot, kind: 'live', program, config: cfg });
+        }
       } else {
         const val = resolveMagnitudeValue(m.source, template.configParams);
         contribSlot = addContribution(world, slot, attrId, chIndex, val * stackCount);
@@ -134,7 +153,7 @@ export function createEffectRuntime(world) {
               const mm = inst.mountedModifiers[i];
               if (mm.kind === 'live') {
                 updateContribution(world, slot, mm.contribSlot, { program: mm.program, stack: inst.stacks, config: mm.config });
-              } else {
+              } else if (mm.kind === 'const') {
                 updateContribution(world, slot, mm.contribSlot, mm.baseValue * inst.stacks);
               }
             }
