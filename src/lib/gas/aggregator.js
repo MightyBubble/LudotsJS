@@ -13,6 +13,19 @@ import { ContractError, issue } from './errors.js';
 import { applyConstraints } from './constraints.js';
 import { MODE_COMPUTED, MODE_DIRECT } from './definitions.js';
 import { entityViews } from './systems.js';
+import {
+  createEcsWorld,
+  registerComponent,
+  createEntity,
+  destroyEntity,
+  isAlive,
+} from '../ecs/world.js';
+import {
+  createAttributeBufferComponent,
+  createActiveEffectContainerComponent,
+  createTagCountContainerComponent,
+  createAttributeDirtyQueue,
+} from './components.js';
 
 export { entityViews };
 
@@ -32,9 +45,19 @@ const fail = (code, message, field_path, fix) => {
   throw new ContractError(code, message, [issue('error', field_path, message, fix)]);
 };
 
-const checkEntity = (world, e) => {
-  if (!Number.isInteger(e) || e < 0 || e >= world.capacity) fail('GAS.WORLD.ERR.EntityOutOfRange', `实体编号 ${e} 超出范围 [0, ${world.capacity})。`, 'entity', '先建足够大的世界');
-};
+/** 把实体句柄（{ id, version, slot }）或裸槽位下标解析为槽位下标；悬空句柄或越界即失败关闭。 */
+export function resolveEntitySlot(world, entityOrSlot) {
+  if (typeof entityOrSlot === 'object' && entityOrSlot !== null) {
+    if (!isAlive(world.ecs, entityOrSlot)) {
+      fail('GAS.WORLD.ERR.EntityNotAlive', '实体已销毁或句柄已失效。', 'entity', '先检查 isGasEntityAlive(world, entity)');
+    }
+    return entityOrSlot.slot;
+  }
+  if (!Number.isInteger(entityOrSlot) || entityOrSlot < 0 || entityOrSlot >= world.capacity) {
+    fail('GAS.WORLD.ERR.EntityOutOfRange', `实体编号 ${entityOrSlot} 超出范围 [0, ${world.capacity})。`, 'entity', '先建足够大的世界');
+  }
+  return entityOrSlot;
+}
 
 const checkAttribute = (world, attrId) => {
   if (!Number.isInteger(attrId) || attrId < 0 || attrId >= world.attrCount) fail('GAS.WORLD.ERR.AttributeOutOfRange', `属性编号 ${attrId} 超出范围。`, 'attribute', '使用 schema 里的编号');
@@ -46,28 +69,45 @@ export function createWorld(schema, capacity, options = {}) {
   const changeCapacity = options.changeCapacity ?? capacity * 8;
   const attrCount = schema.count;
   const tagCount = schema.tags.paths.length;
+
+  const ecs = createEcsWorld(capacity);
+  const AttributeBuffer = createAttributeBufferComponent(capacity, attrCount);
+  const ActiveEffectContainer = createActiveEffectContainerComponent(capacity, maxContrib, CONTRIBUTION_STRIDE);
+  const TagCountContainer = createTagCountContainerComponent(capacity, tagCount);
+  const dirtyQueue = createAttributeDirtyQueue(capacity, attrCount);
+  registerComponent(ecs, AttributeBuffer);
+  registerComponent(ecs, ActiveEffectContainer);
+  registerComponent(ecs, TagCountContainer);
+
   const world = {
     schema,
+    ecs,
+    components: {
+      AttributeBuffer,
+      ActiveEffectContainer,
+      TagCountContainer,
+    },
+    dirtyQueue,
     capacity,
     attrCount,
     tagCount,
     maxContrib,
-    base: new Float32Array(capacity * attrCount),
-    current: new Float32Array(capacity * attrCount),
-    tagCounts: new Uint16Array(capacity * tagCount),
-    // 每个属性一张待重算实体表，dirtyList 按属性分段，每段最多 capacity 个实体；最后多出的一段留给单个实体的重算。
-    dirtyList: new Int32Array((attrCount + 1) * capacity),
-    dirtyCount: new Int32Array(attrCount),
-    dirtyQueued: new Uint8Array(attrCount * capacity),
+    // 组件底层 TypedArray 的直接别名，供特化批处理系统零开销访问。
+    base: AttributeBuffer.base,
+    current: AttributeBuffer.current,
+    tagCounts: TagCountContainer.tagCounts,
+    dirtyList: dirtyQueue.dirtyList,
+    dirtyCount: dirtyQueue.dirtyCount,
+    dirtyQueued: dirtyQueue.dirtyQueued,
     passEntity: new Int32Array(capacity),
     passId: 0,
     recording: 1,
-    contrib: new Float32Array(capacity * maxContrib * CONTRIBUTION_STRIDE),
-    contribMeta: new Float32Array(capacity * maxContrib * META_STRIDE),
-    contribUsed: new Uint8Array(capacity),
+    contrib: ActiveEffectContainer.contrib,
+    contribMeta: ActiveEffectContainer.contribMeta,
+    contribUsed: ActiveEffectContainer.contribUsed,
     livePrograms: [],
     liveProgramIndex: new Map(),
-    variant: new Uint8Array(capacity * attrCount),
+    variant: AttributeBuffer.variant,
     folds: new Float32Array(Math.max(1, schema.maxChannels) * 6),
     views: new Array(capacity),
     liveConfig: new Float32Array(MAX_CONFIG_PARAMS),
@@ -90,9 +130,18 @@ export function createWorld(schema, capacity, options = {}) {
   return world;
 }
 
-export const readBase = (world, e, attrId) => world.base[e * world.attrCount + attrId];
-export const readCurrent = (world, e, attrId) => world.current[e * world.attrCount + attrId];
-export const readTagCount = (world, e, tagId) => world.tagCounts[e * world.tagCount + tagId];
+export const readBase = (world, e, attrId) => {
+  const slot = typeof e === 'object' ? resolveEntitySlot(world, e) : e;
+  return world.base[slot * world.attrCount + attrId];
+};
+export const readCurrent = (world, e, attrId) => {
+  const slot = typeof e === 'object' ? resolveEntitySlot(world, e) : e;
+  return world.current[slot * world.attrCount + attrId];
+};
+export const readTagCount = (world, e, tagId) => {
+  const slot = typeof e === 'object' ? resolveEntitySlot(world, e) : e;
+  return world.tagCounts[slot * world.tagCount + tagId];
+};
 
 /** 把实体追加进某个属性的待重算表。不需要重算的属性（没有约束的 Direct）直接跳过。 */
 function push(world, e, attrId) {
@@ -135,9 +184,41 @@ const finite = (world, value, what) => {
   return v;
 };
 
+/** 通过 bitECS 创建标准 GAS 实体，挂载三大组件并初始化槽位，返回带代际版本号的实体句柄 { id, version, slot }。 */
+export function createGasEntity(world) {
+  const { AttributeBuffer, ActiveEffectContainer, TagCountContainer } = world.components;
+  const entity = createEntity(world.ecs, AttributeBuffer, ActiveEffectContainer, TagCountContainer);
+  spawnEntity(world, entity.slot);
+  return entity;
+}
+
+/** 销毁通过 createGasEntity 创建的实体：清理槽位脏位与贡献，递增代际版本号使旧句柄失效。 */
+export function destroyGasEntity(world, entity) {
+  if (!isAlive(world.ecs, entity)) return false;
+  const slot = entity.slot;
+  const from = slot * world.attrCount;
+  world.base.fill(0, from, from + world.attrCount);
+  world.current.fill(0, from, from + world.attrCount);
+  world.variant.fill(0, from, from + world.attrCount);
+  if (world.tagCount > 0) {
+    const tagFrom = slot * world.tagCount;
+    world.tagCounts.fill(0, tagFrom, tagFrom + world.tagCount);
+  }
+  world.contrib.fill(0, slot * world.maxContrib * CONTRIBUTION_STRIDE, (slot + 1) * world.maxContrib * CONTRIBUTION_STRIDE);
+  world.contribUsed[slot] = 0;
+  for (let attrId = 0; attrId < world.attrCount; attrId++) {
+    world.dirtyQueued[attrId * world.capacity + slot] = 0;
+  }
+  return destroyEntity(world.ecs, entity);
+}
+
+export function isGasEntityAlive(world, entity) {
+  return isAlive(world.ecs, entity);
+}
+
 /** 新建实体：全部属性清零并标成待重算，下一次 recomputeDirty 会把所有 Computed 属性算出来。 */
-export function spawnEntity(world, e) {
-  checkEntity(world, e);
+export function spawnEntity(world, entityOrSlot) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   const from = e * world.attrCount;
   world.base.fill(0, from, from + world.attrCount);
   world.current.fill(0, from, from + world.attrCount);
@@ -150,7 +231,8 @@ export function spawnEntity(world, e) {
 
 /** 批量写入出生底数，不逐个触发标脏；写完要自己调 recomputeDirty。
  *  Computed 属性把初值写进 Base；Direct 属性的 Current 是持久值，出生时就等于初值。 */
-export function initBase(world, e, values) {
+export function initBase(world, entityOrSlot, values) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   const views = entityViews(world, e);
   const arith = world.schema.arithmetic;
   for (let attrId = 0; attrId < world.attrCount; attrId++) {
@@ -162,8 +244,8 @@ export function initBase(world, e, values) {
 }
 
 /** Computed 属性的永久底数。对 Direct 属性调用会失败关闭。 */
-export function setBase(world, e, attrId, value) {
-  checkEntity(world, e);
+export function setBase(world, entityOrSlot, attrId, value) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   checkAttribute(world, attrId);
   if (world.schema.modes[attrId] !== MODE_COMPUTED) {
     fail('GAS.ATTR.ERR.WriteBaseOnDirect', `属性 ${world.schema.names[attrId]} 是 Direct，只能写 Current，不能写 Base。`, 'attribute', '改用 writeCurrent，或把属性定义成 Computed');
@@ -172,7 +254,8 @@ export function setBase(world, e, attrId, value) {
   push(world, e, attrId);
 }
 
-export function addBase(world, e, attrId, delta) {
+export function addBase(world, entityOrSlot, attrId, delta) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   const arith = world.schema.arithmetic;
   setBase(world, e, attrId, arith.add(readBase(world, e, attrId), arith.const(delta)));
 }
@@ -181,8 +264,8 @@ export function addBase(world, e, attrId, delta) {
  * Direct 属性的直写。按当前已结算的边界立即钳制；值变了就把读它的属性标进待重算表。
  * 对 Computed 属性调用会失败关闭。
  */
-export function writeCurrent(world, e, attrId, value) {
-  checkEntity(world, e);
+export function writeCurrent(world, entityOrSlot, attrId, value) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   checkAttribute(world, attrId);
   const schema = world.schema;
   if (schema.modes[attrId] !== MODE_DIRECT) {
@@ -205,7 +288,8 @@ export function writeCurrent(world, e, attrId, value) {
   return next;
 }
 
-export function addCurrent(world, e, attrId, delta) {
+export function addCurrent(world, entityOrSlot, attrId, delta) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   const arith = world.schema.arithmetic;
   return writeCurrent(world, e, attrId, arith.add(readCurrent(world, e, attrId), arith.const(delta)));
 }
@@ -231,8 +315,8 @@ function writeLiveMeta(world, metaAt, source) {
  * 往某个通道挂一条贡献。source 是数字表示常量；是 { program, stack?, config? } 表示 Live，每次重算都跑一遍图。
  * 返回槽位号，移除时用。
  */
-export function addContribution(world, e, attrId, channelIndex, source) {
-  checkEntity(world, e);
+export function addContribution(world, entityOrSlot, attrId, channelIndex, source) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   checkAttribute(world, attrId);
   checkChannel(world, attrId, channelIndex);
   const maxContrib = world.maxContrib;
@@ -268,8 +352,8 @@ export function addContribution(world, e, attrId, channelIndex, source) {
 }
 
 /** 改一条已有贡献：常量贡献改值，Live 贡献改叠层或配置参数。 */
-export function updateContribution(world, e, slot, source) {
-  checkEntity(world, e);
+export function updateContribution(world, entityOrSlot, slot, source) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   const at = e * world.maxContrib * CONTRIBUTION_STRIDE + slot * CONTRIBUTION_STRIDE;
   const kind = world.contrib[at + 2];
   if (kind === CONTRIBUTION_EMPTY) fail('GAS.ATTR.ERR.EmptySlot', `实体 ${e} 的第 ${slot} 号贡献槽位是空的。`, 'slot', '先 addContribution');
@@ -278,8 +362,8 @@ export function updateContribution(world, e, slot, source) {
   push(world, e, world.contrib[at]);
 }
 
-export function removeContribution(world, e, slot) {
-  checkEntity(world, e);
+export function removeContribution(world, entityOrSlot, slot) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   const at = e * world.maxContrib * CONTRIBUTION_STRIDE + slot * CONTRIBUTION_STRIDE;
   if (world.contrib[at + 2] === CONTRIBUTION_EMPTY) return;
   const attrId = world.contrib[at];
@@ -293,8 +377,8 @@ export function removeContribution(world, e, slot) {
 }
 
 /** 标签计数。变了就把依赖这个标签的属性标进待重算表。 */
-export function setTagCount(world, e, tagId, count) {
-  checkEntity(world, e);
+export function setTagCount(world, entityOrSlot, tagId, count) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   if (!Number.isInteger(tagId) || tagId < 0 || tagId >= world.tagCount) fail('GAS.WORLD.ERR.TagOutOfRange', `标签编号 ${tagId} 超出范围。`, 'tag', '使用 schema 里声明的标签');
   if (!Number.isInteger(count) || count < 0 || count > 65535) fail('GAS.WORLD.ERR.TagCountOutOfRange', `标签计数必须是 [0, 65535] 的整数：${count}`, 'count', '检查计数');
   const views = entityViews(world, e);
@@ -306,8 +390,8 @@ export function setTagCount(world, e, tagId, count) {
 }
 
 /** 给某个实体的属性选一个已声明的变体；传 null 回到默认公式。 */
-export function setVariant(world, e, attrId, name) {
-  checkEntity(world, e);
+export function setVariant(world, entityOrSlot, attrId, name) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   checkAttribute(world, attrId);
   const list = world.schema.variantLists[attrId];
   if (!list) fail('GAS.ATTR.ERR.NoVariants', `属性 ${world.schema.names[attrId]} 没有声明变体。`, 'variant', '先在属性定义里声明 variants');
@@ -337,7 +421,21 @@ function runPass(world, singleEntity) {
       const n = counts[attrId];
       if (n === 0) continue;
       counts[attrId] = 0;
-      schema.systems[attrId](world, n, passId, attrId * cap);
+      const lb = attrId * cap;
+      try {
+        schema.systems[attrId](world, n, passId, lb);
+      } catch (err) {
+        // 对齐 C# AttributeAggregatorSystem 失败回灌合同：抛错实体及之后尚未消费的实体重新回到脏队列。
+        let kept = 0;
+        for (let k = 0; k < n; k++) {
+          const ent = world.dirtyList[lb + k];
+          if (world.dirtyQueued[lb + ent] !== 0) {
+            world.dirtyList[lb + kept++] = ent;
+          }
+        }
+        counts[attrId] = kept;
+        throw err;
+      }
     }
     return;
   }
@@ -373,8 +471,8 @@ export function recomputeDirty(world, silent = false) {
 }
 
 /** 重算一个实体里所有待重算的属性，按拓扑序。不影响别的实体。 */
-export function recomputeEntity(world, e, silent = false) {
-  checkEntity(world, e);
+export function recomputeEntity(world, entityOrSlot, silent = false) {
+  const e = resolveEntitySlot(world, entityOrSlot);
   world.recording = silent ? 0 : 1;
   for (let pass = 0; ; pass++) {
     if (!hasQueued(world, e)) break;
