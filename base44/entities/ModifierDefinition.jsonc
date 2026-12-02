@@ -10,80 +10,57 @@
       "type": "string",
       "description": "\u4fee\u9970\u5668\u63cf\u8ff0"
     },
-    "curve_data_graph_id": {
-      "type": "string",
-      "description": "\u7528\u4e8e\u8ba1\u7b97\u4fee\u9970\u5e45\u5ea6\u7684\u66f2\u7ebfData Graph ID"
-    },
-    "curve_input_mappings": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "graph_blackboard_key": {
-            "type": "string",
-            "description": "Data Graph\u4e2d\u7684\u9ed1\u677f\u952e\u540d"
-          },
-          "source_type": {
-            "type": "string",
-            "enum": [
-              "tag_count",
-              "attribute_key",
-              "constant",
-              "relation_entity_attribute",
-              "relation_attribute",
-              "relation_tag_count"
-            ],
-            "description": "\u8f93\u5165\u6765\u6e90\u7c7b\u578b"
-          },
-          "tag_path": {
-            "type": "string",
-            "description": "\u6807\u7b7e\u8def\u5f84\uff08\u5f53source_type\u4e3atag_count\u6216relation_tag_count\u65f6\uff09"
-          },
-          "attribute_id": {
-            "type": "string",
-            "description": "\u5c5e\u6027ID\uff08\u5f53source_type\u4e3aattribute_key\u65f6\uff09"
-          },
-          "attribute_key": {
-            "type": "string",
-            "description": "\u5c5e\u6027\u7684\u952e\u540d\uff08\u5f53source_type\u4e3aattribute_key\u65f6\uff09"
-          },
-          "constant_value": {
-            "type": "number",
-            "description": "\u5e38\u91cf\u503c\uff08\u5f53source_type\u4e3aconstant\u65f6\uff09"
-          },
-          "relation_id": {
-            "type": "string",
-            "description": "\u5173\u7cfbID\uff08\u5f53source_type\u4e3arelation_*\u65f6\uff09"
-          }
-        }
-      },
-      "description": "\u66f2\u7ebf\u56fe\u8f93\u5165\u6620\u5c04\u914d\u7f6e"
-    },
-    "target_type": {
-      "type": "string",
-      "enum": [
-        "entity_attribute",
-        "related_entity_attribute",
-        "relation_attribute"
-      ],
-      "default": "entity_attribute",
-      "description": "\u4fee\u9970\u76ee\u6807\u7c7b\u578b\uff1a\u5b9e\u4f53\u81ea\u8eab\u5c5e\u6027\u3001\u5173\u8054\u5b9e\u4f53\u5c5e\u6027\u3001\u5173\u7cfb\u5c5e\u6027"
-    },
     "target_attribute_id": {
       "type": "string",
-      "description": "\u76ee\u6807\u5c5e\u6027ID"
+      "description": "\u76ee\u6807 Computed \u5c5e\u6027 ID"
     },
-    "output_key": {
+    "channel": {
       "type": "string",
-      "description": "\u8f93\u51fa\u5230\u7684\u952e\u540d\uff08\u4ece\u76ee\u6807\u5c5e\u6027\u7684keys\u4e2d\u9009\u62e9\uff09"
+      "description": "\u76ee\u6807\u901a\u9053\u540d\uff08\u5fc5\u987b\u5728\u76ee\u6807\u5c5e\u6027\u7684 channels \u4e2d\u58f0\u660e\uff0c\u4f8b\u5982 flat / pct_add / mul\uff09"
     },
-    "target_relation_id": {
+    "eval_mode": {
       "type": "string",
-      "description": "\u76ee\u6807\u5173\u7cfbID\uff08\u5f53target_type\u4e3arelated_entity_attribute\u6216relation_attribute\u65f6\uff09"
+      "enum": [
+        "Snapshot",
+        "Live"
+      ],
+      "default": "Snapshot",
+      "description": "\u6c42\u503c\u65f6\u673a\uff1aSnapshot\uff08\u65bd\u52a0\u65f6\u5feb\u7167\u4e00\u6b21\uff09\u6216 Live\uff08\u6bcf\u6b21\u91cd\u7b97\u52a8\u6001\u6c42\u503c\uff09"
     },
-    "max_trigger_times": {
+    "source_kind": {
+      "type": "string",
+      "enum": [
+        "const",
+        "configKey",
+        "graph"
+      ],
+      "default": "const",
+      "description": "\u5e45\u5ea6\u6765\u6e90\uff1a\u5e38\u91cf\u3001\u914d\u7f6e\u952e\u6216\u5e45\u5ea6\u56fe"
+    },
+    "const_value": {
       "type": "number",
-      "description": "\u6700\u5927\u89e6\u53d1\u6b21\u6570\uff08\u53ef\u9009\uff0c\u4e0d\u8bbe\u7f6e\u5219\u65e0\u9650\u5236\uff09"
+      "default": 0,
+      "description": "\u5e38\u91cf\u5e45\u5ea6\u503c\uff08source_kind \u4e3a const \u65f6\u4f7f\u7528\uff09"
+    },
+    "config_key": {
+      "type": "string",
+      "description": "\u914d\u7f6e\u53c2\u6570\u952e\u540d\uff08source_kind \u4e3a configKey \u65f6\u4f7f\u7528\uff09"
+    },
+    "magnitude_graph_id": {
+      "type": "string",
+      "description": "\u5e45\u5ea6\u56fe ID\uff08source_kind \u4e3a graph \u65f6\u4f7f\u7528\uff09"
+    },
+    "stack_count": {
+      "type": "number",
+      "default": 1,
+      "description": "\u9ed8\u8ba4\u53e0\u5c42\u6570\uff08\u6a21\u62df\u5668\u9884\u89c8 Live \u5e45\u5ea6\u7528\uff09"
+    },
+    "config_params": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "description": "\u6700\u591a 3 \u4e2a\u914d\u7f6e\u53c2\u6570\u6570\u503c\uff08\u6a21\u62df\u5668\u9884\u89c8 Live \u5e45\u5ea6\u7528\uff09"
     },
     "is_active": {
       "type": "boolean",
@@ -93,9 +70,7 @@
   },
   "required": [
     "modifier_name",
-    "curve_data_graph_id",
-    "curve_input_mappings",
     "target_attribute_id",
-    "output_key"
+    "channel"
   ]
 }
