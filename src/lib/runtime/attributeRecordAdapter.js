@@ -82,6 +82,9 @@ export function buildSchemaInputsFromRecords(attributeRecords, dataGraphRecords 
     const rec = normalizeAttributeRecord(raw);
     if (!rec.attribute_id) continue;
     const def = { mode: rec.mode };
+    if (rec.name) def.name = rec.name;
+    if (rec.description) def.description = rec.description;
+    if (Number.isFinite(rec.default_base_value)) def.defaultBaseValue = rec.default_base_value;
     if (rec.mode === 'Computed') {
       def.channels = rec.channels;
       def.calcGraph = rec.calc_graph_id || STANDARD_STAT_GRAPH_ID;
