@@ -25,7 +25,7 @@ import { MODE_COMPUTED, MODE_DIRECT } from './modes.js';
 export { MODE_COMPUTED, MODE_DIRECT };
 export const MAX_CHANNELS = 16;
 
-const DEFINITION_KEYS = ['mode', 'channels', 'calcGraph', 'variants', 'constraints', 'events', 'description'];
+const DEFINITION_KEYS = ['name', 'description', 'defaultBaseValue', 'mode', 'channels', 'calcGraph', 'variants', 'constraints', 'events'];
 const CONSTRAINT_KEYS = ['min', 'max', 'clampGraph'];
 const EVENT_KEYS = ['onChange', 'rules'];
 const RULE_KEYS = ['conditionGraph', 'eventTag', 'params'];
