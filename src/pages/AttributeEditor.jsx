@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -11,17 +11,24 @@ import { compileDefinitions } from "@/lib/gas/definitions";
 import { CORE_GRAPHS, STANDARD_CHANNELS, STANDARD_STAT_GRAPH_ID } from "@/lib/runtime/coreGraphs";
 import { normalizeAttributeRecord, buildSchemaInputsFromRecords } from "@/lib/runtime/attributeRecordAdapter";
 
+// 约束上下限的引擎合同形状：恰好是 { const: number } 或 { attribute: string } 之一。
+// formatBoundValue 把它拆成界面用的 { kind, value }，parseBoundValue 再装回去。
 function formatBoundValue(bound) {
-  if (bound === null || bound === undefined) return { kind: "none", value: "" };
-  if (typeof bound === "object" && bound.attr) return { kind: "attr", value: bound.attr };
+  if (bound === null || bound === undefined || bound === "") return { kind: "none", value: "" };
+  if (typeof bound === "object") {
+    if ("attribute" in bound) return { kind: "attr", value: bound.attribute };
+    if ("attr" in bound) return { kind: "attr", value: bound.attr };
+    if ("const" in bound) return { kind: "const", value: String(bound.const) };
+    return { kind: "none", value: "" };
+  }
   return { kind: "const", value: String(bound) };
 }
 
 function parseBoundValue(kind, raw) {
   if (kind === "none") return null;
-  if (kind === "attr") return raw ? { attr: raw } : null;
+  if (kind === "attr") return raw ? { attribute: raw } : null;
   const num = Number(raw);
-  return Number.isFinite(num) ? num : null;
+  return Number.isFinite(num) ? { const: num } : null;
 }
 
 export default function AttributeEditorPage() {
@@ -388,7 +395,7 @@ export default function AttributeEditorPage() {
                       <Select
                         value={minBound.value}
                         onValueChange={(v) =>
-                          setDraft({ ...draft, constraints: { ...draft.constraints, min: { attr: v } } })
+                          setDraft({ ...draft, constraints: { ...draft.constraints, min: { attribute: v } } })
                         }
                       >
                         <SelectTrigger><SelectValue placeholder="选择属性" /></SelectTrigger>
@@ -437,7 +444,7 @@ export default function AttributeEditorPage() {
                       <Select
                         value={maxBound.value}
                         onValueChange={(v) =>
-                          setDraft({ ...draft, constraints: { ...draft.constraints, max: { attr: v } } })
+                          setDraft({ ...draft, constraints: { ...draft.constraints, max: { attribute: v } } })
                         }
                       >
                         <SelectTrigger><SelectValue placeholder="选择属性" /></SelectTrigger>
