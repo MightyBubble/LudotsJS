@@ -45,10 +45,10 @@ export function stageOf(status) {
 
 // 已核实的行：引擎 loader 与 JS 代码逐文件对照过。
 const VERIFIED_ROWS = [
-  ROW('GAS/attributes.json', 'GAS', 'Attribute（合同形状，实体迁移待做）', 'AttributeEditor（待接到新模型）', 'p', 'y', 'y', 'y', 'y', 'n', '合同新增的文件，引擎侧尚未实现。导出、导入、夹具、装载期校验都已就绪；Base44 实体和编辑器还是旧形状。', true),
+  ROW('GAS/attributes.json', 'GAS', 'Attribute（已迁移合同形状）', 'AttributeEditor + NewAttributeSimulator（bitECS）', 'y', 'y', 'y', 'y', 'y', 'y', 'Base44 实体、编辑器、bitECS 模拟器、导出/导入、11 个夹具与装载期校验均已对齐（含 name/description/defaultBaseValue）。', true),
   ROW('GAS/attribute_constraints.json', 'GAS', 'Attribute.clamp_config（旧模型）', 'ClampConfigPanel', 'p', 'n', 'p', 'y', 'y', 'p', '旧形状可导入成合同定义：clampToBase 拆成直写属性加上限属性。引擎实现后这个文件退役。', true),
-  ROW('GAS/effects.json', 'GAS', 'Effect', 'EffectLibrary', 'y', 'y', 'y', 'y', 'p', 'p', '旧的三算子修改器自动映射成 writes 和 modifiers；阶段图、监听器、响应链等其余字段只透传，没有夹具。', true),
-  ROW('GAS/graphs.json', 'GAS', 'ActionGraph、DataGraph', 'UnifiedGraphEditor', 'y', 'p', 'p', 'n', 'y', 'p', '公式图和规则图有编译期校验和夹具；Effect 图仍走旧导出器；画布格式里的黑板输入节点转不了。', true),
+  ROW('GAS/effects.json', 'GAS', 'Effect + ModifierDefinition', 'EffectLibrary + ModifierDefinitionEditor', 'y', 'y', 'y', 'y', 'y', 'p', '对齐 C# EffectTemplateConfig[]（含 categories 等全部组件/能力块）及 writes/modifiers；bitECS 侧已实现 Instant/After/Infinite、Duration/Period、Stack、GrantedTags 与 Snapshot/Live。', true),
+  ROW('GAS/graphs.json', 'GAS', 'ActionGraph、DataGraph', 'UnifiedGraphEditor（Op 目录已同步 C# 171 条）', 'y', 'y', 'p', 'n', 'y', 'p', 'Formula/Validation 图有编译期校验与夹具；graphOpCatalog.js 已精确同步 C# 171 条 Op 与 GraphKind 权限矩阵。', true),
   ROW('GAS/abilities.json', 'GAS', 'Ability', 'AbilityLibrary', 'y', 'y', 'n', 'n', 'n', 'p', '校验照 AbilityExecLoader 做过；没有导出。', true),
   ROW('GAS/tag_rules.json', 'GAS', 'GameplayTag（六类规则）', 'TagEditor', 'y', 'p', 'n', 'n', 'n', 'y', '两边规则词汇一致；JS 多出 any / all 匹配模式，引擎只实现了 any。', true),
   ROW('GAS/preset_types.json', 'GAS', '（内嵌在 Effect 编辑器）', 'EffectPresetEditor', 'p', 'p', 'n', 'n', 'n', 'p', '内置 preset 的定义有，数据定义的 preset 只有部分。', true),
