@@ -102,7 +102,7 @@ test('导出整包：属性、图、效果三份文件', () => {
   assert.deepEqual(Object.keys(files), ['GAS/attributes.json', 'GAS/graphs.json', 'GAS/effects.json']);
 
   assert.deepEqual(Object.keys(files['GAS/attributes.json']), ['AttackPower', 'Health', 'MaxHealth', 'MoveSpeed', 'Strength']);
-  assert.equal('description' in files['GAS/attributes.json'].AttackPower, false, '编辑器用的 description 不进引擎文件');
+  assert.equal('description' in files['GAS/attributes.json'].AttackPower, true, '元数据 description 统一进入引擎文件');
 
   assert.deepEqual(files['GAS/graphs.json'].map((graph) => graph.id), [
     STANDARD_STAT_GRAPH_ID, STRONGEST_SLOW_GRAPH_ID, CROSSED_TO_ZERO_GRAPH_ID, 'ModA.Graph.AttackFromStrength', 'ModA.Graph.PerStack',
