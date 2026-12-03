@@ -28,6 +28,7 @@ import {
 } from './aggregator.js';
 import { FORMULA_SKIP } from './formulaCompiler.js';
 import { ContractError, issue } from './errors.js';
+import { validateEffectTemplateBlocks } from './effectTemplateBlocks.js';
 
 export const EFFECT_LIFETIMES = Object.freeze(['Instant', 'After', 'Infinite']);
 export const STACK_POLICIES = Object.freeze(['RefreshDuration', 'AddDuration', 'KeepDuration']);
@@ -181,9 +182,6 @@ export function validateEffectTemplate(template, { requireId = true } = {}) {
   // ── configParams / phaseListeners ──
   const paramCount = Object.keys(template.configParams || {}).length;
   if (paramCount > MAX_EFFECT_CONFIG_PARAMS) bad('configParams', `一个效果最多声明 ${MAX_EFFECT_CONFIG_PARAMS} 个配置参数`, '删掉用不到的参数');
-  const listeners = template.phaseListeners || [];
-  if (listeners.length && !durable) bad('phaseListeners', 'Instant 效果不能带 phaseListeners：监听器要跨帧存活', '删掉 phaseListeners，或把效果改成 After / Infinite');
-  if (listeners.length > MAX_PHASE_LISTENERS) bad('phaseListeners', `一个效果最多 ${MAX_PHASE_LISTENERS} 个阶段监听器`, '减少 phaseListeners');
   Object.entries(template.configParams || {}).forEach(([key, param]) => {
     const path = `configParams.${key}`;
     if (!param || typeof param !== 'object') bad(path, '配置参数必须是 { type, value } 对象', '补全 type 和 value');
@@ -196,6 +194,9 @@ export function validateEffectTemplate(template, { requireId = true } = {}) {
       }
     }
   });
+  // 各预设块的内部规则（必填子字段、条件必填、枚举、互斥、块与预设的对应）和编辑器 / 导出器共用同一份
+  // （effectTemplateBlocks.js，对齐 C# EffectTemplateLoader）；运行时没有登记表，引用存在性由编辑器和导出器查。
+  issues.push(...validateEffectTemplateBlocks(template));
   return issues;
 }
 
