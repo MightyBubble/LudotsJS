@@ -1,4 +1,3 @@
-import React from 'react';
 import { Trash2 } from 'lucide-react';
 import { NumberField, SelectField, TextField } from '@/components/ludots/ui';
 import AbilityFieldDomain from './AbilityFieldDomain';
@@ -6,7 +5,8 @@ import EffectSelect from './EffectSelect';
 import GameplayTagSelect from './GameplayTagSelect';
 import { getGlobalTableValues, LUDOTS_TABLE_IDS } from './globalTableRefs';
 
-export const EXEC_ITEM_KINDS = ['EffectClip','TagClip','TagClipTarget','EffectSignal','EventSignal','GraphSignal','TagSignal','TagSignalTarget','InputGate','EventGate','TargetCollectionGate','End'];
+// 引擎装载白名单的 9 种执行项（C# ExecItemKind）；和 validateAbility 的白名单是同一份。
+export const EXEC_ITEM_KINDS = ['EffectClip','TagClip','TagClipTarget','EffectSignal','EventSignal','TagSignal','TagSignalTarget','EventGate','End'];
 const options = values => values.map(value => ({ value, label: value }));
 
 export default function AbilityExecItemEditor({ item, index, callerParams = [], refs = {}, onChange, onRemove }) {
