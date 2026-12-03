@@ -298,6 +298,8 @@ export function compileDefinitions(definitions, graphs = {}, options = {}) {
         },
       });
       program.configKeys = keys;
+      // 读了叠层数的图只能用在有叠层的场合：Instant 效果的 writes 和 Live 自读都靠这个标记在装载期拦下。
+      program.readsStack = graph.nodes.some((node) => resolveOp(node) === 'LoadEffectStack');
       program.liveFn = buildLiveRunner(program, options.specialize !== false && codegenAvailable());
       magnitudePrograms.set(graphId, program);
       programs.push(program);
