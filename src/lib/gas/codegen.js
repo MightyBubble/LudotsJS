@@ -102,6 +102,9 @@ function emit(program, naming, mode) {
       case 'AndBool': return `(${ref(node.a)} && ${ref(node.b)})`;
       case 'OrBool': return `(${ref(node.a)} || ${ref(node.b)})`;
       case 'NotBool': return `(!${ref(node.value)})`;
+      case 'SelectFloat': return `(${ref(node.condition)} ? ${ref(node.a)} : ${ref(node.b)})`;
+      // SkipWhen 只在幅度图里合法，而幅度图的生成版是函数形式，SKIP 是它的参数。内联形式编不了，交回闭包版。
+      case 'SkipWhen': return mode === 'function' ? `(${ref(node.condition)} ? SKIP : ${ref(node.value)})` : null;
       default: return null;
     }
   };
