@@ -3,576 +3,316 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search, Plus, Trash2, Layers, Save, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Save, Trash2, Plus, CheckCircle2, AlertTriangle } from "lucide-react";
 import RecordWorkspace from "@/components/ludots/RecordWorkspace";
-import { Section } from "@/components/ludots/ui";
+import { Section, Field, SelectField, NumberField, TextField } from "@/components/ludots/ui";
+import GraphPicker from "@/components/ludots/GraphPicker";
+import useGraphCandidates from "@/components/ludots/useGraphCandidates";
+import GameplayTagSelect from "@/components/ludots/GameplayTagSelect";
 import { compileDefinitions } from "@/lib/gas/definitions";
-import { CORE_GRAPHS, STANDARD_CHANNELS, STANDARD_STAT_GRAPH_ID } from "@/lib/runtime/coreGraphs";
-import { normalizeAttributeRecord, buildSchemaInputsFromRecords } from "@/lib/runtime/attributeRecordAdapter";
+import { STANDARD_CHANNELS, STANDARD_STAT_GRAPH_ID } from "@/lib/runtime/coreGraphs";
+import { normalizeAttributeRecord, buildSchemaInputsFromRecords, attributeDraftToRecord } from "@/lib/runtime/attributeRecordAdapter";
 
-// 约束上下限的引擎合同形状：恰好是 { const: number } 或 { attribute: string } 之一。
-// formatBoundValue 把它拆成界面用的 { kind, value }，parseBoundValue 再装回去。
-function formatBoundValue(bound) {
-  if (bound === null || bound === undefined || bound === "") return { kind: "none", value: "" };
-  if (typeof bound === "object") {
-    if ("attribute" in bound) return { kind: "attr", value: bound.attribute };
-    if ("attr" in bound) return { kind: "attr", value: bound.attr };
-    if ("const" in bound) return { kind: "const", value: String(bound.const) };
-    return { kind: "none", value: "" };
-  }
-  return { kind: "const", value: String(bound) };
-}
+const newDraft = (attribute_id, name, mode) => ({
+  attribute_id,
+  name,
+  description: "",
+  mode,
+  default_base_value: mode === "Direct" ? 100 : 0,
+  channels: mode === "Computed" ? { ...STANDARD_CHANNELS } : {},
+  calc_graph_id: mode === "Computed" ? STANDARD_STAT_GRAPH_ID : "",
+  variants: {},
+  constraints: { min: null, max: null, clamp_graph_id: "" },
+  events: { on_change: "", rules: [] },
+});
 
-function parseBoundValue(kind, raw) {
-  if (kind === "none") return null;
-  if (kind === "attr") return raw ? { attribute: raw } : null;
-  const num = Number(raw);
-  return Number.isFinite(num) ? { const: num } : null;
-}
+// 约束上下限在草稿里是 { const: 数值 } 或 { attribute: 属性ID }；界面把它拆成「种类 + 值」。
+const boundView = (bound) => (bound && typeof bound === "object" && "attribute" in bound ? { kind: "attr", value: bound.attribute }
+  : bound && typeof bound === "object" && "const" in bound ? { kind: "const", value: String(bound.const) }
+    : bound === null || bound === undefined || bound === "" ? { kind: "none", value: "" } : { kind: "invalid", value: JSON.stringify(bound) });
+const BOUND_KINDS = [{ value: "none", label: "不设" }, { value: "const", label: "固定值 { const }" }, { value: "attr", label: "绑到属性 { attribute }" }];
 
 export default function AttributeEditorPage() {
-  const [searchQuery, setSearchQuery] = useState("");
+  const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState(null);
   const [draft, setDraft] = useState(null);
-  const [newChannelName, setNewChannelName] = useState("");
+  const [creating, setCreating] = useState(null);
 
-  const queryClient = useQueryClient();
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["attributes"] });
+  const { data: attributes = [] } = useQuery({ queryKey: ["attributes"], queryFn: () => base44.entities.Attribute.list(), initialData: [] });
+  const { data: dataGraphs = [] } = useQuery({ queryKey: ["dataGraphs"], queryFn: () => base44.entities.DataGraph.list(), initialData: [] });
+  const { data: gameplayTags = [] } = useQuery({ queryKey: ["gameplayTags"], queryFn: () => base44.entities.GameplayTag.list(), initialData: [] });
 
-  const { data: attributes = [] } = useQuery({
-    queryKey: ["attributes"],
-    queryFn: () => base44.entities.Attribute.list(),
-    initialData: [],
-  });
-
-  const { data: dataGraphs = [] } = useQuery({
-    queryKey: ["dataGraphs"],
-    queryFn: () => base44.entities.DataGraph.list(),
-    initialData: [],
-  });
-
-  const allGraphIds = useMemo(() => {
-    const ids = new Set(Object.keys(CORE_GRAPHS));
-    for (const g of dataGraphs) {
-      if (g.graph_id) ids.add(g.graph_id);
-      else if (g.id) ids.add(g.id);
-    }
-    return [...ids];
-  }, [dataGraphs]);
-
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return attributes;
-    return attributes.filter(
-      (a) =>
-        (a.attribute_id || "").toLowerCase().includes(q) ||
-        (a.name || "").toLowerCase().includes(q)
-    );
-  }, [attributes, searchQuery]);
-
-  const selectRecord = (rec) => {
-    setSelectedId(rec.id);
-    setDraft(normalizeAttributeRecord(rec));
-  };
+  const selectRecord = (record) => { setSelectedId(record.id); setDraft(normalizeAttributeRecord(record)); };
+  const patch = (change) => setDraft((prev) => ({ ...prev, ...change }));
 
   const createMutation = useMutation({
-    mutationFn: (payload) => base44.entities.Attribute.create(payload),
-    onSuccess: (created) => {
-      queryClient.invalidateQueries({ queryKey: ["attributes"] });
-      selectRecord(created);
-    },
+    mutationFn: (record) => base44.entities.Attribute.create(record),
+    onSuccess: (created) => { invalidate(); setCreating(null); selectRecord(created); },
   });
-
   const updateMutation = useMutation({
-    mutationFn: ({ id, payload }) => base44.entities.Attribute.update(id, payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["attributes"] });
-    },
+    mutationFn: () => base44.entities.Attribute.update(selectedId, attributeDraftToRecord(draft)),
+    onSuccess: () => invalidate(),
   });
-
   const deleteMutation = useMutation({
     mutationFn: (id) => base44.entities.Attribute.delete(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["attributes"] });
-      setSelectedId(null);
-      setDraft(null);
-    },
+    onSuccess: () => { invalidate(); setSelectedId(null); setDraft(null); },
   });
 
-  const handleCreate = () => {
-    const nextIdx = attributes.length + 1;
-    createMutation.mutate({
-      attribute_id: `Attr_${nextIdx}`,
-      name: `新属性 ${nextIdx}`,
-      description: "",
-      mode: "Computed",
-      default_base_value: 100,
-      channels: STANDARD_CHANNELS,
-      calc_graph_id: STANDARD_STAT_GRAPH_ID,
-      variants: {},
-      constraints: {},
-      events: { on_change: "", rules: [] },
-    });
-  };
-
-  const handleSave = () => {
-    if (!draft || !selectedId) return;
-    const { id: _ignore, ...payload } = draft;
-    updateMutation.mutate({ id: selectedId, payload });
-  };
-
-  // 实时用新 GAS 编译器做契约校验
+  // 实时合同校验：把草稿并进全表，按引擎的装载规则整包编译。
+  // 分清「这条属性自己的问题」和「别的属性的问题」：自己的拦保存；别人的如实提示但不拦——不然一条旧数据坏了，整页都改不了。
+  const merged = useMemo(() => attributes.map((record) => (record.id === selectedId && draft ? attributeDraftToRecord(draft) : record)), [attributes, selectedId, draft]);
   const validation = useMemo(() => {
-    const merged = attributes.map((a) => (a.id === selectedId && draft ? draft : a));
-    const { definitions, graphs } = buildSchemaInputsFromRecords(merged, dataGraphs);
+    const { definitions, graphs, issues } = buildSchemaInputsFromRecords(merged, dataGraphs);
+    let schema = null;
+    let all = issues;
     try {
-      const schema = compileDefinitions(definitions, graphs);
-      return { ok: true, count: schema.count, topoOrder: schema.topoOrder.map((i) => schema.names[i]), issues: [] };
-    } catch (err) {
-      return {
-        ok: false,
-        issues: err.issues || [{ severity: "error", field_path: "attributes", message: err.message, fix: "" }],
-      };
+      schema = compileDefinitions(definitions, graphs);
+    } catch (error) {
+      all = [...issues, ...(error.issues || [{ severity: "error", field_path: "attributes", message: error.message, fix: "" }])];
     }
-  }, [attributes, selectedId, draft, dataGraphs]);
+    const ownIndex = attributes.findIndex((record) => record.id === selectedId);
+    const isOwn = (item) => item.severity === "error" && (item.field_path.startsWith(`attributes.${draft?.attribute_id}.`) || item.field_path.startsWith(`attributes[${ownIndex}]`));
+    const own = all.filter(isOwn);
+    return {
+      ok: own.length === 0,
+      count: schema ? schema.count : 0,
+      topoOrder: schema ? schema.topoOrder.map((i) => schema.names[i]) : [],
+      issues: all,
+      own,
+      others: all.filter((item) => item.severity === "error" && !isOwn(item)),
+    };
+  }, [merged, dataGraphs, attributes, selectedId, draft?.attribute_id]);
+  const graphCandidates = useGraphCandidates({ attributes: merged, dataGraphs, tags: gameplayTags });
 
-  const minBound = draft ? formatBoundValue(draft.constraints.min) : { kind: "none", value: "" };
-  const maxBound = draft ? formatBoundValue(draft.constraints.max) : { kind: "none", value: "" };
-  const otherAttrIds = attributes.map((a) => a.attribute_id).filter((id) => id && id !== draft?.attribute_id);
+  const otherAttributeIds = attributes.map((a) => a.attribute_id).filter((id) => id && id !== draft?.attribute_id);
+  const minBound = draft ? boundView(draft.constraints.min) : { kind: "none", value: "" };
+  const maxBound = draft ? boundView(draft.constraints.max) : { kind: "none", value: "" };
+  const setBound = (side, kind, value) => patch({
+    constraints: {
+      ...draft.constraints,
+      [side]: kind === "const" ? { const: value === "" ? 0 : Number(value) } : kind === "attr" ? { attribute: value } : null,
+    },
+  });
+  const setRules = (rules) => patch({ events: { ...draft.events, rules } });
+  const patchRule = (index, change) => setRules(draft.events.rules.map((rule, i) => (i === index ? { ...rule, ...change } : rule)));
 
+  const handleCreate = () => {
+    const id = creating.attribute_id.trim();
+    if (!id || /\s/.test(id)) { alert("attribute_id 不能为空，也不能含空格"); return; }
+    if (attributes.some((a) => a.attribute_id === id)) { alert(`已经有一个叫「${id}」的属性，换一个 id`); return; }
+    createMutation.mutate(attributeDraftToRecord(newDraft(id, creating.name.trim() || id, creating.mode)));
+  };
+  const handleDelete = () => {
+    if (!draft) return;
+    const usedBy = [];
+    attributes.filter((a) => a.id !== selectedId).forEach((a) => {
+      const text = JSON.stringify([a.constraints, a.events]);
+      if (text.includes(draft.attribute_id)) usedBy.push(a.attribute_id);
+    });
+    const warning = usedBy.length ? `\n\n它还被这些属性的约束或规则引用：${usedBy.join("、")}。删掉后那些属性会编译失败。` : "";
+    if (window.confirm(`确定删除属性「${draft.attribute_id}」吗？${warning}`)) deleteMutation.mutate(selectedId);
+  };
+
+  const chipClass = `inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] ${!validation.ok ? "border-red-500/40 text-red-400" : validation.others.length ? "border-amber-500/40 text-amber-400" : "border-emerald-500/40 text-emerald-400"}`;
   return (
     <RecordWorkspace
-      title="属性定义（GAS Attributes）"
-      subtitle="对齐 GAS/attributes.json：Computed / Direct 模式、通道、公式图、约束与事件"
-      icon={Layers}
-      actions={
-        <Button size="sm" onClick={handleCreate} disabled={createMutation.isPending}>
-          <Plus className="w-4 h-4 mr-1" /> 新建属性
-        </Button>
-      }
-      sidebar={
-        <div className="space-y-3">
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-2.5 top-2.5 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索 attribute_id 或名称..."
-              className="pl-8"
-            />
-          </div>
-          <div className="space-y-1">
-            {filtered.map((a) => {
-              const norm = normalizeAttributeRecord(a);
-              const active = a.id === selectedId;
-              return (
-                <button
-                  key={a.id}
-                  onClick={() => selectRecord(a)}
-                  className={`w-full text-left px-3 py-2 rounded-md border text-sm transition ${
-                    active ? "bg-primary/10 border-primary" : "border-transparent hover:bg-muted"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium truncate">{norm.name || norm.attribute_id}</span>
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-muted font-mono">
-                      {norm.mode}
-                    </span>
-                  </div>
-                  <div className="text-xs text-muted-foreground font-mono truncate">{norm.attribute_id}</div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      }
+      entityName="Attribute"
+      records={attributes}
+      columns={[
+        { key: "attribute_id", label: "attribute_id", width: 220 },
+        { key: "name", label: "名称", width: 180 },
+        { key: "mode", label: "模式", width: 110 },
+        { key: "calc_graph_id", label: "公式图", width: 280 },
+        { key: "default_base_value", label: "出生初值", width: 100 },
+      ]}
+      toItem={(record) => ({ id: record.id, name: record.attribute_id, subtitle: `${record.name || ""}${record.mode ? ` · ${record.mode}` : " · 缺 mode"}` })}
+      selectedId={selectedId}
+      onSelect={selectRecord}
+      onCreate={() => setCreating({ attribute_id: "", name: "", mode: "Computed" })}
+      onDelete={(record) => { if (window.confirm(`确定删除属性「${record.attribute_id}」吗？`)) deleteMutation.mutate(record.id); }}
+      headerRight={(
+        <>
+          <span className={chipClass} title={[...validation.own, ...validation.others].map((item) => `${item.field_path}：${item.message}`).join("\n")}>
+            {!validation.ok || validation.others.length ? <AlertTriangle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+            {!validation.ok ? `${validation.own.length} 个问题` : validation.others.length ? `本属性有效 · 其它属性有 ${validation.others.length} 个问题` : `合同编译通过 · ${validation.count} 个属性`}
+          </span>
+          <Button size="sm" onClick={() => updateMutation.mutate()} disabled={!draft || !validation.ok || updateMutation.isPending}>
+            <Save className="w-4 h-4 mr-1" /> 保存
+          </Button>
+          <Button size="sm" variant="destructive" onClick={handleDelete} disabled={!draft || deleteMutation.isPending}>
+            <Trash2 className="w-4 h-4 mr-1" /> 删除
+          </Button>
+        </>
+      )}
     >
-      <div className="space-y-4">
-        <div
-          className={`p-3 rounded-md border text-xs flex items-start gap-2 ${
-            validation.ok
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
-              : "bg-destructive/10 border-destructive/30 text-destructive"
-          }`}
-        >
-          {validation.ok ? (
-            <>
-              <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
-              <div>
-                契约编译通过（共 {validation.count} 个属性）。拓扑顺序：{validation.topoOrder.join(" → ") || "无"}
-              </div>
-            </>
-          ) : (
-            <>
-              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-              <div className="space-y-1">
-                {validation.issues.map((iss, idx) => (
-                  <div key={idx}>
-                    <span className="font-mono font-semibold">{iss.field_path}</span>: {iss.message}
-                    {iss.fix ? `（建议：${iss.fix}）` : ""}
-                  </div>
+      <Dialog open={creating !== null} onOpenChange={(open) => { if (!open) setCreating(null); }}>
+        <DialogContent className="bg-[#15171C] border-[#2A2E37] text-[#e5e5e5]">
+          <DialogHeader><DialogTitle className="text-[#e5e5e5]">新建属性</DialogTitle></DialogHeader>
+          <div className="space-y-4 py-4">
+            <div>
+              <label className="text-sm text-gray-400 mb-1.5 block">attribute_id（唯一标识，创建后不可改）</label>
+              <Input value={creating?.attribute_id ?? ""} onChange={(e) => setCreating({ ...creating, attribute_id: e.target.value })} placeholder="例如 Attack、MaxHealth" className="bg-[#0D0F14] border-[#2A2E37] text-[#e5e5e5] font-mono" />
+            </div>
+            <div>
+              <label className="text-sm text-gray-400 mb-1.5 block">显示名称</label>
+              <Input value={creating?.name ?? ""} onChange={(e) => setCreating({ ...creating, name: e.target.value })} placeholder="例如 攻击力" className="bg-[#0D0F14] border-[#2A2E37] text-[#e5e5e5]" />
+            </div>
+            <div>
+              <label className="text-sm text-gray-400 mb-1.5 block">模式</label>
+              <SelectField label="" value={creating?.mode ?? "Computed"} options={[{ value: "Computed", label: "Computed（通道 + 公式图聚合）" }, { value: "Direct", label: "Direct（持久直写，可绑上下限）" }]} onChange={(mode) => setCreating({ ...creating, mode })} />
+            </div>
+            <Button onClick={handleCreate} className="w-full bg-[#D97706] hover:bg-[#B45309] text-black">创建</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {!draft ? (
+        <div className="text-sm text-muted-foreground py-12 text-center">从左侧选择一个属性，或点击右上角「新建」。</div>
+      ) : (
+        <div className="max-w-3xl space-y-3">
+          {!validation.ok && (
+            <div className="bg-destructive/10 border border-destructive/30 rounded p-3 text-xs text-destructive space-y-1">
+              {validation.own.map((item, index) => (
+                <div key={index}><span className="font-mono font-semibold">{item.field_path}</span>：{item.message}{item.fix ? `（建议：${item.fix}）` : ""}</div>
+              ))}
+            </div>
+          )}
+          {validation.others.length > 0 && (
+            <details className="border border-amber-500/40 rounded p-3 text-xs text-amber-400">
+              <summary className="cursor-pointer">别的属性还有 {validation.others.length} 个问题（不拦本条的保存，但导出整包时会被拦）</summary>
+              <div className="mt-2 space-y-1">
+                {validation.others.map((item, index) => (
+                  <div key={index}><span className="font-mono font-semibold">{item.field_path}</span>：{item.message}{item.fix ? `（建议：${item.fix}）` : ""}</div>
                 ))}
               </div>
-            </>
+            </details>
           )}
-        </div>
 
-        {!draft ? (
-          <div className="text-sm text-muted-foreground py-12 text-center">
-            从左侧选择一个属性，或点击右上角「新建属性」。
-          </div>
-        ) : (
-          <div className="space-y-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold font-mono">{draft.attribute_id || "未命名属性"}</h2>
-              <div className="flex items-center gap-2">
-                <Button size="sm" onClick={handleSave} disabled={updateMutation.isPending}>
-                  <Save className="w-4 h-4 mr-1" /> 保存
-                </Button>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  onClick={() => deleteMutation.mutate(selectedId)}
-                  disabled={deleteMutation.isPending}
-                >
-                  <Trash2 className="w-4 h-4 mr-1" /> 删除
-                </Button>
-              </div>
+          <Section title="基础定义">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="attribute_id（引用键，创建后不可改）" hint="修饰器、效果写入、约束绑定都按它引用；要改名就新建一条再迁引用">
+                <Input value={draft.attribute_id} readOnly className="bg-[#0D0F14] border-[#2A2E37] text-gray-400 font-mono h-8 text-xs" />
+              </Field>
+              <TextField label="显示名称 name" value={draft.name} onChange={(name) => patch({ name })} />
+              <SelectField label="模式 mode" value={draft.mode || ""} options={[{ value: "Computed", label: "Computed（通道 + 公式图聚合）" }, { value: "Direct", label: "Direct（持久直写，可绑上下限）" }]} onChange={(mode) => patch({ mode, ...(mode === "Computed" ? { channels: Object.keys(draft.channels).length ? draft.channels : { ...STANDARD_CHANNELS }, calc_graph_id: draft.calc_graph_id || STANDARD_STAT_GRAPH_ID } : {}) })} />
+              <NumberField label="出生默认底数 default_base_value" value={draft.default_base_value} onChange={(value) => patch({ default_base_value: value })} hint="Computed 写入 Base；Direct 写入初始 Current" />
             </div>
+            <TextField label="说明 description" value={draft.description} onChange={(description) => patch({ description })} placeholder="这个属性影响什么" />
+          </Section>
 
-            <Section title="基础定义">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs text-muted-foreground">attribute_id（唯一标识）</label>
-                  <Input
-                    value={draft.attribute_id}
-                    onChange={(e) => setDraft({ ...draft, attribute_id: e.target.value })}
-                  />
+          {draft.mode === "Computed" && (
+            <Section title="通道与公式图（Computed）">
+              <GraphPicker label="聚合公式图 calc_graph_id" candidates={graphCandidates.calc} value={draft.calc_graph_id} onChange={(calc_graph_id) => patch({ calc_graph_id })} allowNone={false} hint="只能选能当「属性公式」用的图：Core 标准图，或用途为「属性计算 / 钳制」且编译通过的数据图" />
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] text-gray-400">已声明通道 channels（公式图只能读这里声明的通道）</label>
+                  <Button size="sm" variant="outline" onClick={() => patch({ channels: { ...STANDARD_CHANNELS } })}>套用标准三通道 flat / pct_add / mul</Button>
                 </div>
-                <div>
-                  <label className="text-xs text-muted-foreground">显示名称</label>
-                  <Input
-                    value={draft.name}
-                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground">模式（mode）</label>
-                  <Select
-                    value={draft.mode}
-                    onValueChange={(mode) =>
-                      setDraft({
-                        ...draft,
-                        mode,
-                        channels: mode === "Computed" ? (Object.keys(draft.channels || {}).length ? draft.channels : STANDARD_CHANNELS) : {},
-                        calc_graph_id: mode === "Computed" ? (draft.calc_graph_id || STANDARD_STAT_GRAPH_ID) : "",
-                      })
-                    }
-                  >
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="Computed">Computed（通道 + 公式图聚合）</SelectItem>
-                      <SelectItem value="Direct">Direct（持久直写，可绑上下限）</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground">默认初值（default_base_value）</label>
-                  <Input
-                    type="number"
-                    value={draft.default_base_value}
-                    onChange={(e) => setDraft({ ...draft, default_base_value: Number(e.target.value) })}
-                  />
-                </div>
-              </div>
-            </Section>
-
-            {draft.mode === "Computed" && (
-              <Section title="通道与公式图（Computed）">
-                <div className="space-y-3">
-                  <div>
-                    <label className="text-xs text-muted-foreground">聚合公式图（calc_graph_id）</label>
-                    <Select
-                      value={draft.calc_graph_id || STANDARD_STAT_GRAPH_ID}
-                      onValueChange={(v) => setDraft({ ...draft, calc_graph_id: v })}
-                    >
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {allGraphIds.map((gid) => (
-                          <SelectItem key={gid} value={gid}>{gid}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs text-muted-foreground">已声明通道（channels）</label>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setDraft({ ...draft, channels: { ...STANDARD_CHANNELS } })}
-                      >
-                        套用标准三通道（flat / pct_add / mul）
-                      </Button>
-                    </div>
-                    <div className="flex flex-wrap gap-2 mb-2">
-                      {Object.keys(draft.channels || {}).map((ch) => (
-                        <span key={ch} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-muted text-xs font-mono">
-                          {ch}
-                          <button
-                            type="button"
-                            className="text-muted-foreground hover:text-destructive"
-                            onClick={() => {
-                              const next = { ...draft.channels };
-                              delete next[ch];
-                              setDraft({ ...draft, channels: next });
-                            }}
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                    <div className="flex gap-2">
-                      <Input
-                        placeholder="新增通道名（如 slow）"
-                        value={newChannelName}
-                        onChange={(e) => setNewChannelName(e.target.value)}
-                      />
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => {
-                          const name = newChannelName.trim();
-                          if (!name) return;
-                          setDraft({ ...draft, channels: { ...draft.channels, [name]: {} } });
-                          setNewChannelName("");
-                        }}
-                      >
-                        添加通道
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              </Section>
-            )}
-
-            <Section title="约束（max → min → clampGraph）">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">下限（min）</label>
-                  <div className="flex gap-2">
-                    <Select
-                      value={minBound.kind}
-                      onValueChange={(k) =>
-                        setDraft({
-                          ...draft,
-                          constraints: { ...draft.constraints, min: parseBoundValue(k, k === "const" ? "0" : otherAttrIds[0] || "") },
-                        })
-                      }
-                    >
-                      <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">无</SelectItem>
-                        <SelectItem value="const">固定值</SelectItem>
-                        <SelectItem value="attr">绑定属性</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {minBound.kind === "const" && (
-                      <Input
-                        type="number"
-                        value={minBound.value}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            constraints: { ...draft.constraints, min: parseBoundValue("const", e.target.value) },
-                          })
-                        }
-                      />
-                    )}
-                    {minBound.kind === "attr" && (
-                      <Select
-                        value={minBound.value}
-                        onValueChange={(v) =>
-                          setDraft({ ...draft, constraints: { ...draft.constraints, min: { attribute: v } } })
-                        }
-                      >
-                        <SelectTrigger><SelectValue placeholder="选择属性" /></SelectTrigger>
-                        <SelectContent>
-                          {otherAttrIds.map((aid) => (
-                            <SelectItem key={aid} value={aid}>{aid}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">上限（max）</label>
-                  <div className="flex gap-2">
-                    <Select
-                      value={maxBound.kind}
-                      onValueChange={(k) =>
-                        setDraft({
-                          ...draft,
-                          constraints: { ...draft.constraints, max: parseBoundValue(k, k === "const" ? "100" : otherAttrIds[0] || "") },
-                        })
-                      }
-                    >
-                      <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">无</SelectItem>
-                        <SelectItem value="const">固定值</SelectItem>
-                        <SelectItem value="attr">绑定属性</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {maxBound.kind === "const" && (
-                      <Input
-                        type="number"
-                        value={maxBound.value}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            constraints: { ...draft.constraints, max: parseBoundValue("const", e.target.value) },
-                          })
-                        }
-                      />
-                    )}
-                    {maxBound.kind === "attr" && (
-                      <Select
-                        value={maxBound.value}
-                        onValueChange={(v) =>
-                          setDraft({ ...draft, constraints: { ...draft.constraints, max: { attribute: v } } })
-                        }
-                      >
-                        <SelectTrigger><SelectValue placeholder="选择属性" /></SelectTrigger>
-                        <SelectContent>
-                          {otherAttrIds.map((aid) => (
-                            <SelectItem key={aid} value={aid}>{aid}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className="mt-3">
-                <label className="text-xs text-muted-foreground">可选钳制图（clamp_graph_id）</label>
-                <Select
-                  value={draft.constraints.clamp_graph_id || "__none__"}
-                  onValueChange={(v) =>
-                    setDraft({
-                      ...draft,
-                      constraints: { ...draft.constraints, clamp_graph_id: v === "__none__" ? "" : v },
-                    })
-                  }
-                >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none__">不使用</SelectItem>
-                    {allGraphIds.map((gid) => (
-                      <SelectItem key={gid} value={gid}>{gid}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </Section>
-
-            <Section title="事件派发（events）">
-              <div className="space-y-3">
-                <div>
-                  <label className="text-xs text-muted-foreground">值变化事件标签（on_change）</label>
-                  <Input
-                    placeholder="例如：Event.Attr.HealthChanged"
-                    value={draft.events.on_change}
-                    onChange={(e) =>
-                      setDraft({ ...draft, events: { ...draft.events, on_change: e.target.value } })
-                    }
-                  />
-                </div>
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs text-muted-foreground">阈值 / 跃迁规则（events.rules）</label>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        setDraft({
-                          ...draft,
-                          events: {
-                            ...draft.events,
-                            rules: [
-                              ...(draft.events.rules || []),
-                              { name: `Rule${(draft.events.rules || []).length + 1}`, event_tag: "", validation_graph_id: allGraphIds[0] || "", params: {} },
-                            ],
-                          },
-                        })
-                      }
-                    >
-                      <Plus className="w-3.5 h-3.5 mr-1" /> 添加规则
-                    </Button>
-                  </div>
-                  {(draft.events.rules || []).map((rule, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center border rounded p-2">
-                      <Input
-                        className="col-span-3 h-8 text-xs"
-                        placeholder="规则名"
-                        value={rule.name || ""}
-                        onChange={(e) => {
-                          const rules = [...draft.events.rules];
-                          rules[idx] = { ...rule, name: e.target.value };
-                          setDraft({ ...draft, events: { ...draft.events, rules } });
-                        }}
-                      />
-                      <Input
-                        className="col-span-4 h-8 text-xs font-mono"
-                        placeholder="事件标签（event_tag）"
-                        value={rule.event_tag || ""}
-                        onChange={(e) => {
-                          const rules = [...draft.events.rules];
-                          rules[idx] = { ...rule, event_tag: e.target.value };
-                          setDraft({ ...draft, events: { ...draft.events, rules } });
-                        }}
-                      />
-                      <Select
-                        value={rule.validation_graph_id || "__none__"}
-                        onValueChange={(v) => {
-                          const rules = [...draft.events.rules];
-                          rules[idx] = { ...rule, validation_graph_id: v === "__none__" ? "" : v };
-                          setDraft({ ...draft, events: { ...draft.events, rules } });
-                        }}
-                      >
-                        <SelectTrigger className="col-span-4 h-8 text-xs"><SelectValue placeholder="选择 Validation 图" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__none__">未选择</SelectItem>
-                          {allGraphIds.map((gid) => (
-                            <SelectItem key={gid} value={gid}>{gid}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        className="col-span-1 h-8 w-8 text-destructive"
-                        onClick={() => {
-                          const rules = draft.events.rules.filter((_, i) => i !== idx);
-                          setDraft({ ...draft, events: { ...draft.events, rules } });
-                        }}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
+                <div className="flex flex-wrap gap-2 mb-2">
+                  {Object.keys(draft.channels).map((channel) => (
+                    <span key={channel} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-muted text-xs font-mono">
+                      {channel}
+                      <button type="button" className="text-muted-foreground hover:text-destructive" onClick={() => { const next = { ...draft.channels }; delete next[channel]; patch({ channels: next }); }}>×</button>
+                    </span>
                   ))}
+                  {Object.keys(draft.channels).length === 0 && <span className="text-xs text-red-400">一个通道都没有，公式图读不到任何贡献</span>}
                 </div>
+                <ChannelAdder onAdd={(name) => patch({ channels: { ...draft.channels, [name]: {} } })} />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] text-gray-400">属性变体 variants（实体级公式替换：变体名 → 公式图）</label>
+                  <Button size="sm" variant="outline" onClick={() => patch({ variants: { ...draft.variants, [`Variant${Object.keys(draft.variants).length + 1}`]: "" } })}><Plus className="w-3 h-3 mr-1" />添加变体</Button>
+                </div>
+                {Object.entries(draft.variants).map(([name, graphId]) => (
+                  <div key={name} className="grid grid-cols-12 gap-2 items-end mb-2">
+                    <div className="col-span-3"><TextField label="变体名" value={name} onChange={(next) => { const rest = Object.fromEntries(Object.entries(draft.variants).filter(([key]) => key !== name)); patch({ variants: { ...rest, [next]: graphId } }); }} /></div>
+                    <div className="col-span-8"><GraphPicker label="变体公式图" candidates={graphCandidates.calc} value={graphId} onChange={(id) => patch({ variants: { ...draft.variants, [name]: id } })} allowNone={false} /></div>
+                    <div className="col-span-1 pb-2"><Button size="icon" variant="ghost" className="h-8 w-8 text-destructive" onClick={() => { const rest = { ...draft.variants }; delete rest[name]; patch({ variants: rest }); }}><Trash2 className="w-3.5 h-3.5" /></Button></div>
+                  </div>
+                ))}
+                {Object.keys(draft.variants).length === 0 && <p className="text-[11px] text-gray-600">没有变体：所有实体都用 calc_graph_id</p>}
               </div>
             </Section>
-          </div>
-        )}
-      </div>
+          )}
+
+          <Section title="约束（执行顺序：max → min → clamp_graph_id）">
+            <div className="grid grid-cols-2 gap-3">
+              {(["min", "max"]).map((side) => {
+                const view = side === "min" ? minBound : maxBound;
+                const label = side === "min" ? "下限 min" : "上限 max";
+                return (
+                  <div key={side} className="space-y-2">
+                    <SelectField label={`${label} · 种类`} value={view.kind === "invalid" ? "none" : view.kind} options={BOUND_KINDS} onChange={(kind) => setBound(side, kind, kind === "attr" ? otherAttributeIds[0] || "" : "0")} />
+                    {view.kind === "const" && <NumberField label={`${label} · 固定值`} value={Number(view.value)} onChange={(value) => setBound(side, "const", String(value ?? 0))} />}
+                    {view.kind === "attr" && <SelectField label={`${label} · 绑定属性`} value={view.value} options={otherAttributeIds.map((id) => ({ value: id, label: id }))} onChange={(value) => setBound(side, "attr", value)} hint="不能绑到自己" />}
+                    {view.kind === "invalid" && <p className="text-[11px] text-red-400">现在的写法 {view.value} 不是合同形状（{"{ const: 数值 }"} 或 {"{ attribute: 属性ID }"}），换个种类重设</p>}
+                  </div>
+                );
+              })}
+            </div>
+            <GraphPicker label="钳制图 clamp_graph_id（可选）" candidates={graphCandidates.clamp} value={draft.constraints.clamp_graph_id} onChange={(clamp_graph_id) => patch({ constraints: { ...draft.constraints, clamp_graph_id } })} hint="过了上下限之后再执行；只能选能当「钳制」用的图（可读候选值、变化前的值）" />
+          </Section>
+
+          <Section title="事件（值变化时派发）">
+            <GameplayTagSelect label="值变化事件标签 on_change" value={draft.events.on_change} tags={gameplayTags} onChange={(on_change) => patch({ events: { ...draft.events, on_change } })} />
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] text-gray-400">阈值 / 跃迁规则 rules（用校验图判定，成立时派发事件标签）</label>
+                <Button size="sm" variant="outline" onClick={() => setRules([...draft.events.rules, { name: `Rule${draft.events.rules.length + 1}`, event_tag: "", validation_graph_id: "", params: {} }])}><Plus className="w-3 h-3 mr-1" />添加规则</Button>
+              </div>
+              {draft.events.rules.length === 0 && <p className="text-[11px] text-gray-600">没有规则</p>}
+              {draft.events.rules.map((rule, index) => (
+                <div key={index} className="border border-[#2A2E37] rounded p-2 space-y-2 mb-2">
+                  <div className="grid grid-cols-12 gap-2">
+                    <div className="col-span-3"><TextField label="规则名 name" value={rule.name} onChange={(name) => patchRule(index, { name })} placeholder="例如 Death" /></div>
+                    <div className="col-span-4"><GameplayTagSelect label="事件标签 event_tag" value={rule.event_tag} tags={gameplayTags} onChange={(event_tag) => patchRule(index, { event_tag })} /></div>
+                    <div className="col-span-4"><GraphPicker label="校验图 validation_graph_id" candidates={graphCandidates.rule} value={rule.validation_graph_id} onChange={(validation_graph_id) => patchRule(index, { validation_graph_id })} allowNone={false} hint="只列能当「事件规则」用的校验图" /></div>
+                    <div className="col-span-1 flex items-end pb-6"><Button size="icon" variant="ghost" className="h-8 w-8 text-destructive" onClick={() => setRules(draft.events.rules.filter((_, i) => i !== index))}><Trash2 className="w-3.5 h-3.5" /></Button></div>
+                  </div>
+                  <RuleParamsEditor params={rule.params || {}} onChange={(params) => patchRule(index, { params })} />
+                </div>
+              ))}
+            </div>
+          </Section>
+        </div>
+      )}
     </RecordWorkspace>
+  );
+}
+
+/** 加通道：名字 + 按钮。 */
+function ChannelAdder({ onAdd }) {
+  const [name, setName] = useState("");
+  return (
+    <div className="flex gap-2">
+      <Input placeholder="新增通道名（如 slow）" value={name} onChange={(e) => setName(e.target.value)} className="bg-[#0D0F14] border-[#2A2E37] text-[#e5e5e5] h-8 text-xs" />
+      <Button type="button" variant="secondary" className="h-8" onClick={() => { const trimmed = name.trim(); if (!trimmed) return; onAdd(trimmed); setName(""); }}>添加通道</Button>
+    </div>
+  );
+}
+
+/** 规则参数 params：{ 参数名: 数值 }，导出时按名排序编成 float32 表，规则图里用 LoadConfigFloat 读取。 */
+function RuleParamsEditor({ params, onChange }) {
+  const [pending, setPending] = useState("");
+  const entries = Object.entries(params || {});
+  return (
+    <div>
+      <label className="text-[11px] text-gray-400">规则参数 params（规则图里用 LoadConfigFloat 按名读取）</label>
+      {entries.length === 0 && <p className="text-[10px] text-gray-600">没有参数</p>}
+      {entries.map(([key, value]) => (
+        <div key={key} className="grid grid-cols-12 gap-2 items-end mb-1">
+          <div className="col-span-4"><TextField label="参数名" value={key} onChange={(next) => onChange(Object.fromEntries(Object.entries(params).map(([k, v]) => (k === key ? [next.trim(), v] : [k, v]))))} /></div>
+          <div className="col-span-6"><NumberField label="数值" value={typeof value === "number" ? value : undefined} onChange={(next) => onChange({ ...params, [key]: next ?? 0 })} /></div>
+          <div className="col-span-2 flex items-end pb-2"><Button size="icon" variant="ghost" className="h-8 w-8 text-destructive" onClick={() => onChange(Object.fromEntries(entries.filter(([k]) => k !== key)))}><Trash2 className="w-3.5 h-3.5" /></Button></div>
+        </div>
+      ))}
+      <div className="flex gap-2">
+        <Input placeholder="参数名（如 threshold）" value={pending} onChange={(e) => setPending(e.target.value)} className="bg-[#0D0F14] border-[#2A2E37] text-[#e5e5e5] h-8 text-xs" />
+        <Button type="button" variant="secondary" className="h-8" onClick={() => { const key = pending.trim(); if (!key) return; onChange({ ...(params || {}), [key]: 0 }); setPending(""); }}>添加参数</Button>
+      </div>
+    </div>
   );
 }
