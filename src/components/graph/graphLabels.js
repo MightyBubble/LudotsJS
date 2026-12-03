@@ -1,11 +1,7 @@
-// 图的展示标签与出口类型选项（唯一来源）
+// 图的展示标签与出口类型选项（唯一来源）。合同图三种用途的标签以 GAS 侧为准，这里只补「通用」。
+import { USAGE_LABELS as CONTRACT_USAGE_LABELS } from '@/lib/runtime/gasGraphAuthoring';
 
-export const USAGE_LABELS = {
-  general: '通用',
-  curve: '曲线',
-  attribute_calculation: '属性计算',
-  validation: '验证',
-};
+export const USAGE_LABELS = { general: '通用', ...CONTRACT_USAGE_LABELS };
 
 export const DATA_RETURN_TYPES = ['number', 'boolean', 'vector2', 'vector3', 'vector4', 'color'];
 
