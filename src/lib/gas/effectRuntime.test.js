@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { compileDefinitions } from './definitions.js';
 import { createWorld, createGasEntity, initBase, readCurrent, readTagCount, setTagCount, setBase } from './aggregator.js';
 import { createEffectRuntime, createEffectLifetimeSystem, validateEffectTemplate, tagContribution } from './effectRuntime.js';
+import { validateEffectTemplateBlocks } from './effectTemplateBlocks.js';
 import { ContractError } from './errors.js';
+import { buildGasRuntimeFiles } from '../runtime/gasRuntimeExport.js';
 import { createAttributeAggregatorSystem, createEventDispatchSystem } from './gasSystems.js';
 import { createSystemGroup } from '../ecs/pipeline.js';
 import { CORE_GRAPHS, STANDARD_CHANNELS, STANDARD_STAT_GRAPH_ID, UNDYING_CLAMP_GRAPH_ID } from '../runtime/coreGraphs.js';
@@ -365,3 +367,182 @@ test('Snapshot 图幅度每层各一份：新层加进来时各算一次，Remov
   pipeline.step(1);
   assert.equal(readCurrent(world, hero, atk), 110, 'RemoveOldest：撤掉最旧一层的快照（10），加进新的一层（20），层数不变');
 });
+
+// ── 效果预设块的校验对齐 C# EffectTemplateLoader（effectTemplateBlocks.js）──
+
+const BLOCK_REFS = {
+  effects: [{ effect_id: 'Effect.Payload' }],
+  actionGraphs: [{ action_id: 'Graph.A' }, { action_id: 'Graph.B' }],
+  tags: [{ full_path: 'Event.Explode' }],
+};
+const SPATIAL = { kind: 'BuiltinSpatial', shape: 'Circle', radius: 300 };
+const VALID_PROJECTILE = { speed: 100, range: 800, arcHeight: 0, hitEffect: 'Effect.Payload', impactEffect: 'Effect.Payload', presentationEffect: 'Effect.Payload', travelMode: 'Direction', impactPolicy: 'ContinueOnHit', collisionHalfWidth: 20, collisionRelationFilter: 'Enemy', collisionExcludeSource: true, maxHitCount: 8 };
+const VALID_REVEAL = { radius: 100, scope: 'self', layers: ['Fog'], memoryTtlTicks: 5, detectionStrength: 128 };
+const VALID_STORED_TARGET = { targetKindKey: 'order.kind', targetPositionKey: 'order.pos', targetEntityKey: 'order.entity', hexQKey: 'order.q', hexRKey: 'order.r' };
+
+test('效果预设块的校验对齐 C# EffectTemplateLoader：每个块的合法模板通过', () => {
+  const legal = [
+    { name: 'targetQuery Circle', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { ...SPATIAL, origin: 'Source' } } },
+    { name: 'targetQuery Ring（innerRadius 允许 0）', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Ring', radius: 500, innerRadius: 0 } } },
+    { name: 'targetQuery Cone', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Cone', radius: 600, halfAngle: 30 } } },
+    { name: 'targetQuery Rectangle 带 rotation', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Rectangle', halfWidth: 200, halfHeight: 100, rotation: 45 } } },
+    { name: 'targetQuery Line', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Line', length: 800, halfWidth: 50 } } },
+    { name: 'targetQuery GraphProgram', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'GraphProgram', graphProgramId: 3 } } },
+    { name: 'targetFilter', template: { presetType: 'Search', lifetime: 'Instant', targetFilter: { relationFilter: 'Enemy', excludeSource: true, maxTargets: 5, layerMask: ['Unit'] } } },
+    { name: 'targetDispatch preset', template: { presetType: 'Search', lifetime: 'Instant', targetDispatch: { preset: 'AoeDamage', payloadEffect: 'Effect.Payload' } } },
+    { name: 'targetDispatch contextMapping', template: { presetType: 'PeriodicSearch', lifetime: 'After', duration: { durationTicks: 10, periodTicks: 2, clockId: 'FixedFrame' }, targetDispatch: { payloadEffect: 'Effect.Payload', contextMapping: { payloadSource: 'OriginalTarget', payloadTarget: 'ResolvedEntity', payloadTargetContext: 'OriginalTarget' } } } },
+    { name: 'projectile', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: VALID_PROJECTILE } },
+    { name: 'unitCreation Scatter', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 3, placementPattern: 'Scatter', offsetRadius: 50 } } },
+    { name: 'unitCreation Circle', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { templateId: 'Tpl.Turret', count: 2, placementPattern: 'Circle', facingPattern: 'RadialOutward', placementRadiusCm: 100, placementStartAngleDeg: 0, copySourcePlayerOwner: true, linkSourceAsParent: true, onSpawnEffect: 'Effect.Payload' } } },
+    { name: 'displacement Fixed', template: { presetType: 'Displacement', lifetime: 'Instant', displacement: { directionMode: 'Fixed', fixedDirectionDeg: 90, totalDistanceCm: 200, totalDurationTicks: 10, overrideNavigation: true } } },
+    { name: 'displacement ToTarget', template: { presetType: 'Displacement', lifetime: 'Instant', displacement: { directionMode: 'ToTarget', totalDistanceCm: 200, totalDurationTicks: 10, overrideNavigation: false } } },
+    { name: 'relation SetParent', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'SetParent', subject: 'Target', parent: 'Source', snapSubjectToParentPosition: false } } },
+    { name: 'relation EnsureLink', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'EnsureLink', subject: 'Source', parent: 'Target', relationshipType: 'ChildOf' } } },
+    { name: 'relation RemoveParent', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'RemoveParent', subject: 'Target' } } },
+    { name: 'revealArea Instant', template: { presetType: 'None', lifetime: 'Instant', revealArea: VALID_REVEAL } },
+    { name: 'revealArea After 周期刷新', template: { presetType: 'None', lifetime: 'After', duration: { durationTicks: 10, periodTicks: 2, clockId: 'FixedFrame' }, revealArea: VALID_REVEAL } },
+    { name: 'submitOrderFromBlackboard', template: { presetType: 'SubmitOrderFromBlackboard', lifetime: 'Instant', submitOrderFromBlackboard: { source: 'Target', target: 'Source', storedTarget: VALID_STORED_TARGET, pointMoveOrderTypeKey: 'MoveToPoint', entityOrderTypeKey: 'AttackEntity', entityOrderIntArg0: 0, submitMode: 'Queued' } } },
+    { name: 'progression level', template: { presetType: 'CompleteProgression', lifetime: 'Instant', progression: { id: 'Progression.Slay', scope: 'self', level: 2 } } },
+    { name: 'progression delta', template: { presetType: 'CompleteProgression', lifetime: 'Instant', progression: { id: 'Progression.Slay', scope: 'explicit', delta: 1 } } },
+    { name: 'progression 都不填 = 直接完成', template: { presetType: 'CompleteProgression', lifetime: 'Instant', progression: { id: 'Progression.Slay', scope: 'self' } } },
+    { name: 'phaseGraphs', template: { presetType: 'None', lifetime: 'Infinite', phaseGraphs: { OnApply: { pre: 'Graph.A', post: 'Graph.B', skipMain: true }, OnExpire: { pre: 'Graph.A' } } } },
+    { name: 'phaseListeners', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ listenEffectId: 'Effect.Payload', phase: 'OnApply', scope: 'Source', action: 'Graph', graphProgram: 'Graph.A', priority: 2 }, { listenTag: 'Damage', phase: 'OnExpire', scope: 'Target', action: 'Event', eventTag: 'Event.Explode' }] } },
+  ];
+  legal.forEach(({ name, template }) => assert.deepEqual(validateEffectTemplateBlocks(template, BLOCK_REFS), [], name));
+});
+
+test('效果预设块的校验对齐 C# EffectTemplateLoader：违反的规则报 error 且 field_path 指到具体字段', () => {
+  const violations = [
+    { name: 'displacement 块跑到别的预设', template: { presetType: 'InstantDamage', lifetime: 'Instant', displacement: { directionMode: 'Fixed', fixedDirectionDeg: 0, totalDistanceCm: 1, totalDurationTicks: 1, overrideNavigation: true } }, expect: ['displacement'] },
+    { name: 'presetType 未设置时带块也拦下', template: { lifetime: 'Instant', projectile: VALID_PROJECTILE }, expect: ['projectile'] },
+    { name: 'LaunchProjectile 缺 projectile 块', template: { presetType: 'LaunchProjectile', lifetime: 'Instant' }, expect: ['projectile'] },
+    { name: 'Displacement 缺 displacement 块', template: { presetType: 'Displacement', lifetime: 'Instant' }, expect: ['displacement'] },
+    { name: 'Relation 缺 relation 块', template: { presetType: 'Relation', lifetime: 'Instant' }, expect: ['relation'] },
+    { name: 'CreateUnit 缺 unitCreation 块', template: { presetType: 'CreateUnit', lifetime: 'Instant' }, expect: ['unitCreation'] },
+    { name: 'CompleteProgression 缺 progression 块', template: { presetType: 'CompleteProgression', lifetime: 'Instant' }, expect: ['progression'] },
+    { name: 'SubmitOrderFromBlackboard 缺块', template: { presetType: 'SubmitOrderFromBlackboard', lifetime: 'Instant' }, expect: ['submitOrderFromBlackboard'] },
+    { name: 'targetQuery.kind 必填', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: {} }, expect: ['targetQuery.kind'] },
+    { name: 'targetQuery.kind 枚举', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'Spatial' } }, expect: ['targetQuery.kind'] },
+    { name: 'BuiltinSpatial 不能带 graphProgramId', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { ...SPATIAL, graphProgramId: 3 } }, expect: ['targetQuery.graphProgramId'] },
+    { name: 'Circle 缺 radius', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Circle' } }, expect: ['targetQuery.radius'] },
+    { name: 'Circle radius 必须 > 0', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Circle', radius: 0 } }, expect: ['targetQuery.radius'] },
+    { name: 'Circle 不能带 innerRadius / halfAngle', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Circle', radius: 5, innerRadius: 1, halfAngle: 10 } }, expect: ['targetQuery.innerRadius', 'targetQuery.halfAngle'] },
+    { name: 'Ring innerRadius 必须 < radius', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Ring', radius: 5, innerRadius: 5 } }, expect: ['targetQuery.innerRadius'] },
+    { name: 'Cone 缺 halfAngle', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Cone', radius: 5 } }, expect: ['targetQuery.halfAngle'] },
+    { name: 'Line 不能带 radius / halfHeight', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Line', length: 10, halfWidth: 1, radius: 5, halfHeight: 1 } }, expect: ['targetQuery.radius', 'targetQuery.halfHeight'] },
+    { name: 'Rectangle 缺 halfHeight', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'BuiltinSpatial', shape: 'Rectangle', halfWidth: 2 } }, expect: ['targetQuery.halfHeight'] },
+    { name: 'origin 枚举', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { ...SPATIAL, origin: 'Center' } }, expect: ['targetQuery.origin'] },
+    { name: 'GraphProgram 不能带形状字段和 origin', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'GraphProgram', graphProgramId: 1, shape: 'Circle', origin: 'Source', radius: 5 } }, expect: ['targetQuery.shape', 'targetQuery.origin', 'targetQuery.radius'] },
+    { name: 'GraphProgram 缺 graphProgramId', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'GraphProgram' } }, expect: ['targetQuery.graphProgramId'] },
+    { name: 'GraphProgram 的 graphProgramId 必须 > 0', template: { presetType: 'Search', lifetime: 'Instant', targetQuery: { kind: 'GraphProgram', graphProgramId: 0 } }, expect: ['targetQuery.graphProgramId'] },
+    { name: 'targetFilter 三项必填', template: { presetType: 'Search', lifetime: 'Instant', targetFilter: {} }, expect: ['targetFilter.relationFilter', 'targetFilter.excludeSource', 'targetFilter.maxTargets'] },
+    { name: 'targetFilter.layerMask 项必须是非空字符串', template: { presetType: 'Search', lifetime: 'Instant', targetFilter: { relationFilter: 'Enemy', excludeSource: false, maxTargets: 0, layerMask: [''] } }, expect: ['targetFilter.layerMask[0]'] },
+    { name: 'targetDispatch preset 和 contextMapping 互斥', template: { presetType: 'Search', lifetime: 'Instant', targetDispatch: { preset: 'AoeDamage', payloadEffect: 'Effect.Payload', contextMapping: { payloadSource: 'OriginalSource', payloadTarget: 'ResolvedEntity', payloadTargetContext: 'OriginalTarget' } } }, expect: ['targetDispatch.contextMapping'] },
+    { name: 'contextMapping 三槽必填', template: { presetType: 'Search', lifetime: 'Instant', targetDispatch: { payloadEffect: 'Effect.Payload', contextMapping: { payloadSource: 'OriginalSource' } } }, expect: ['targetDispatch.contextMapping.payloadTarget', 'targetDispatch.contextMapping.payloadTargetContext'] },
+    { name: 'contextMapping 槽枚举', template: { presetType: 'Search', lifetime: 'Instant', targetDispatch: { payloadEffect: 'Effect.Payload', contextMapping: { payloadSource: 'Resolved', payloadTarget: 'ResolvedEntity', payloadTargetContext: 'OriginalTarget' } } }, expect: ['targetDispatch.contextMapping.payloadSource'] },
+    { name: 'payloadEffect 必须是存在的效果', template: { presetType: 'Search', lifetime: 'Instant', targetDispatch: { payloadEffect: 'Effect.Ghost' } }, expect: ['targetDispatch.payloadEffect'] },
+    { name: 'payloadEffect 存在性只在有登记表时查', template: { presetType: 'Search', lifetime: 'Instant', targetDispatch: { payloadEffect: 'Effect.Ghost' } }, refs: {}, expect: [] },
+    { name: 'projectile 缺 hitEffect', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, hitEffect: undefined } }, expect: ['projectile.hitEffect'] },
+    { name: 'projectile 缺 speed / range / arcHeight', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, speed: undefined, range: undefined, arcHeight: undefined } }, expect: ['projectile.speed', 'projectile.range', 'projectile.arcHeight'] },
+    { name: 'collisionHalfWidth 必须 > 0', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, collisionHalfWidth: 0 } }, expect: ['projectile.collisionHalfWidth'] },
+    { name: 'collisionRelationFilter 必填', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, collisionRelationFilter: '' } }, expect: ['projectile.collisionRelationFilter'] },
+    { name: 'maxHitCount 必须 1..32', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, maxHitCount: 33 } }, expect: ['projectile.maxHitCount'] },
+    { name: 'maxHitCount 必填', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, maxHitCount: undefined } }, expect: ['projectile.maxHitCount'] },
+    { name: 'travelMode 枚举', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, travelMode: 'Legacy' } }, expect: ['projectile.travelMode'] },
+    { name: 'impactPolicy 枚举', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, impactPolicy: 'Legacy' } }, expect: ['projectile.impactPolicy'] },
+    { name: 'impactEffect 必须是存在的效果', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, impactEffect: 'Effect.Ghost' } }, expect: ['projectile.impactEffect'] },
+    { name: 'collisionExcludeSource=false 必须省略', template: { presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, collisionExcludeSource: false } }, expect: ['projectile.collisionExcludeSource'] },
+    { name: 'unitCreation 来源必须二选一：都填', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', templateId: 'Tpl.Goblin', count: 1, placementPattern: 'Scatter' } }, expect: ['unitCreation'] },
+    { name: 'unitCreation 来源必须二选一：都不填', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { count: 1, placementPattern: 'Scatter' } }, expect: ['unitCreation'] },
+    { name: 'count 必填', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', placementPattern: 'Scatter' } }, expect: ['unitCreation.count'] },
+    { name: 'count 必须 > 0（引擎只查整数，PRD 收紧）', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 0, placementPattern: 'Scatter' } }, expect: ['unitCreation.count'] },
+    { name: 'placementPattern 枚举', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Grid' } }, expect: ['unitCreation.placementPattern'] },
+    { name: 'Scatter 不能带 facingPattern / placementRadiusCm', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Scatter', facingPattern: 'RadialOutward', placementRadiusCm: 50 } }, expect: ['unitCreation.facingPattern', 'unitCreation.placementRadiusCm'] },
+    { name: 'Scatter 的 offsetRadius 必须 ≥ 0', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Scatter', offsetRadius: -1 } }, expect: ['unitCreation.offsetRadius'] },
+    { name: 'Circle 缺 placementRadiusCm / placementStartAngleDeg', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Circle' } }, expect: ['unitCreation.placementRadiusCm', 'unitCreation.placementStartAngleDeg'] },
+    { name: 'Circle 的 placementRadiusCm 必须 > 0 且不能带 offsetRadius', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Circle', placementRadiusCm: 0, placementStartAngleDeg: 0, offsetRadius: 5 } }, expect: ['unitCreation.placementRadiusCm', 'unitCreation.offsetRadius'] },
+    { name: 'facingPattern 枚举（RadialInward 引擎里不存在）', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Circle', placementRadiusCm: 10, placementStartAngleDeg: 0, facingPattern: 'RadialInward' } }, expect: ['unitCreation.facingPattern'] },
+    { name: 'onSpawnEffect 必须是存在的效果', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Scatter', onSpawnEffect: 'Effect.Ghost' } }, expect: ['unitCreation.onSpawnEffect'] },
+    { name: 'copySourcePlayerOwner=false 必须省略', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Scatter', copySourcePlayerOwner: false } }, expect: ['unitCreation.copySourcePlayerOwner'] },
+    { name: 'linkSourceAsParent=false 必须省略', template: { presetType: 'CreateUnit', lifetime: 'Instant', unitCreation: { unitType: 'Goblin', count: 1, placementPattern: 'Scatter', linkSourceAsParent: false } }, expect: ['unitCreation.linkSourceAsParent'] },
+    { name: 'displacement 必填四项', template: { presetType: 'Displacement', lifetime: 'Instant', displacement: {} }, expect: ['displacement.directionMode', 'displacement.totalDistanceCm', 'displacement.totalDurationTicks', 'displacement.overrideNavigation'] },
+    { name: 'directionMode 枚举', template: { presetType: 'Displacement', lifetime: 'Instant', displacement: { directionMode: 'Random', totalDistanceCm: 1, totalDurationTicks: 1, overrideNavigation: true } }, expect: ['displacement.directionMode'] },
+    { name: 'Fixed 缺 fixedDirectionDeg', template: { presetType: 'Displacement', lifetime: 'Instant', displacement: { directionMode: 'Fixed', totalDistanceCm: 1, totalDurationTicks: 1, overrideNavigation: true } }, expect: ['displacement.fixedDirectionDeg'] },
+    { name: 'ToTarget 不能带 fixedDirectionDeg', template: { presetType: 'Displacement', lifetime: 'Instant', displacement: { directionMode: 'ToTarget', fixedDirectionDeg: 90, totalDistanceCm: 1, totalDurationTicks: 1, overrideNavigation: true } }, expect: ['displacement.fixedDirectionDeg'] },
+    { name: '距离和时长必须 > 0', template: { presetType: 'Displacement', lifetime: 'Instant', displacement: { directionMode: 'Fixed', fixedDirectionDeg: 0, totalDistanceCm: 0, totalDurationTicks: 0, overrideNavigation: true } }, expect: ['displacement.totalDistanceCm', 'displacement.totalDurationTicks'] },
+    { name: 'relation.operation 枚举', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'Unlink', subject: 'Target' } }, expect: ['relation.operation'] },
+    { name: 'relation.subject 不能是 None', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'RemoveParent', subject: 'None' } }, expect: ['relation.subject'] },
+    { name: 'SetParent 缺 parent', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'SetParent', subject: 'Target' } }, expect: ['relation.parent'] },
+    { name: 'EnsureLink 的 parent 不能是 None 且缺 relationshipType', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'EnsureLink', subject: 'Source', parent: 'None' } }, expect: ['relation.parent', 'relation.relationshipType'] },
+    { name: 'relationshipType 仅 EnsureLink 可填', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'SetParent', subject: 'Target', parent: 'Source', snapSubjectToParentPosition: true, relationshipType: 'ChildOf' } }, expect: ['relation.relationshipType'] },
+    { name: 'Attach 需要 localPose（编辑器字段未开放，导出必被引擎拒）', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'Attach', subject: 'Target', parent: 'Source' } }, expect: ['relation'] },
+    { name: 'snapSubjectToParentPosition 仅 SetParent 可填（引擎直接忽略，PRD 拦下）', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'RemoveParent', subject: 'Target', snapSubjectToParentPosition: true } }, expect: ['relation.snapSubjectToParentPosition'] },
+    { name: 'Detach 需要 detachPlacement（编辑器字段未开放，导出必被引擎拒）', template: { presetType: 'Relation', lifetime: 'Instant', relation: { operation: 'Detach', subject: 'Target' } }, expect: ['relation'] },
+    { name: 'revealArea.radius 必须 > 0', template: { presetType: 'None', lifetime: 'Instant', revealArea: { ...VALID_REVEAL, radius: 0 } }, expect: ['revealArea.radius'] },
+    { name: 'layers 非空', template: { presetType: 'None', lifetime: 'Instant', revealArea: { ...VALID_REVEAL, layers: [] } }, expect: ['revealArea.layers'] },
+    { name: 'layers 最多 4 层（C# MaxLayers，不是 32）', template: { presetType: 'None', lifetime: 'Instant', revealArea: { ...VALID_REVEAL, layers: ['a', 'b', 'c', 'd', 'e'] } }, expect: ['revealArea.layers'] },
+    { name: 'memoryTtlTicks ≥ 0', template: { presetType: 'None', lifetime: 'Instant', revealArea: { ...VALID_REVEAL, memoryTtlTicks: -1 } }, expect: ['revealArea.memoryTtlTicks'] },
+    { name: 'detectionStrength 0..255', template: { presetType: 'None', lifetime: 'Instant', revealArea: { ...VALID_REVEAL, detectionStrength: 256 } }, expect: ['revealArea.detectionStrength'] },
+    { name: 'scope 必填', template: { presetType: 'None', lifetime: 'Instant', revealArea: { ...VALID_REVEAL, scope: '' } }, expect: ['revealArea.scope'] },
+    { name: 'revealArea 用 After 必须 periodTicks > 0', template: { presetType: 'None', lifetime: 'After', duration: { durationTicks: 10, periodTicks: 0, clockId: 'FixedFrame' }, revealArea: VALID_REVEAL }, expect: ['revealArea'] },
+    { name: 'Infinite 不能带 revealArea', template: { presetType: 'None', lifetime: 'Infinite', revealArea: VALID_REVEAL }, expect: ['revealArea'] },
+    { name: 'storedTarget 必填', template: { presetType: 'SubmitOrderFromBlackboard', lifetime: 'Instant', submitOrderFromBlackboard: { pointMoveOrderTypeKey: 'MoveToPoint', entityOrderTypeKey: 'AttackEntity', entityOrderIntArg0: 0, submitMode: 'Immediate' } }, expect: ['submitOrderFromBlackboard.storedTarget'] },
+    { name: 'storedTarget 五键必填', template: { presetType: 'SubmitOrderFromBlackboard', lifetime: 'Instant', submitOrderFromBlackboard: { storedTarget: { targetKindKey: 'k' }, pointMoveOrderTypeKey: 'MoveToPoint', entityOrderTypeKey: 'AttackEntity', entityOrderIntArg0: 0, submitMode: 'Immediate' } }, expect: ['submitOrderFromBlackboard.storedTarget.targetPositionKey', 'submitOrderFromBlackboard.storedTarget.targetEntityKey', 'submitOrderFromBlackboard.storedTarget.hexQKey', 'submitOrderFromBlackboard.storedTarget.hexRKey'] },
+    { name: 'source / target 不能是 None', template: { presetType: 'SubmitOrderFromBlackboard', lifetime: 'Instant', submitOrderFromBlackboard: { source: 'None', target: 'None', storedTarget: VALID_STORED_TARGET, pointMoveOrderTypeKey: 'MoveToPoint', entityOrderTypeKey: 'AttackEntity', entityOrderIntArg0: 0, submitMode: 'Immediate' } }, expect: ['submitOrderFromBlackboard'] },
+    { name: 'submitMode 枚举', template: { presetType: 'SubmitOrderFromBlackboard', lifetime: 'Instant', submitOrderFromBlackboard: { storedTarget: VALID_STORED_TARGET, pointMoveOrderTypeKey: 'MoveToPoint', entityOrderTypeKey: 'AttackEntity', entityOrderIntArg0: 0, submitMode: 'Later' } }, expect: ['submitOrderFromBlackboard.submitMode'] },
+    { name: '指令键必填', template: { presetType: 'SubmitOrderFromBlackboard', lifetime: 'Instant', submitOrderFromBlackboard: { storedTarget: VALID_STORED_TARGET, entityOrderIntArg0: 0, submitMode: 'Immediate' } }, expect: ['submitOrderFromBlackboard.pointMoveOrderTypeKey', 'submitOrderFromBlackboard.entityOrderTypeKey'] },
+    { name: 'entityOrderIntArg0 必填', template: { presetType: 'SubmitOrderFromBlackboard', lifetime: 'Instant', submitOrderFromBlackboard: { storedTarget: VALID_STORED_TARGET, pointMoveOrderTypeKey: 'MoveToPoint', entityOrderTypeKey: 'AttackEntity', submitMode: 'Immediate' } }, expect: ['submitOrderFromBlackboard.entityOrderIntArg0'] },
+    { name: 'progression.id / scope 必填', template: { presetType: 'CompleteProgression', lifetime: 'Instant', progression: {} }, expect: ['progression.id', 'progression.scope'] },
+    { name: 'level 和 delta 互斥', template: { presetType: 'CompleteProgression', lifetime: 'Instant', progression: { id: 'P', scope: 'self', level: 2, delta: 1 } }, expect: ['progression'] },
+    { name: 'level / delta 必须 > 0', template: { presetType: 'CompleteProgression', lifetime: 'Instant', progression: { id: 'P', scope: 'self', level: 0, delta: 0 } }, expect: ['progression.level', 'progression.delta'] },
+    { name: 'phaseGraphs 阶段名', template: { presetType: 'None', lifetime: 'Infinite', phaseGraphs: { OnBoom: { pre: 'Graph.A' } } }, expect: ['phaseGraphs.OnBoom'] },
+    { name: 'phaseGraphs 值里只能有 pre / post / skipMain', template: { presetType: 'None', lifetime: 'Infinite', phaseGraphs: { OnApply: { pre: 'Graph.A', main: 'Graph.B' } } }, expect: ['phaseGraphs.OnApply.main'] },
+    { name: 'phaseGraphs.pre 必须是存在的动作图', template: { presetType: 'None', lifetime: 'Infinite', phaseGraphs: { OnApply: { pre: 'Graph.Ghost' } } }, expect: ['phaseGraphs.OnApply.pre'] },
+    { name: 'phaseGraphs.skipMain 必须是布尔', template: { presetType: 'None', lifetime: 'Infinite', phaseGraphs: { OnApply: { skipMain: 'yes' } } }, expect: ['phaseGraphs.OnApply.skipMain'] },
+    { name: '监听器 phase / scope / action', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ phase: 'OnBoom', scope: 'Self', action: 'Dance' }] }, expect: ['phaseListeners[0].phase', 'phaseListeners[0].scope', 'phaseListeners[0].action'] },
+    { name: 'action=Graph 缺 graphProgram', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ phase: 'OnApply', scope: 'Source', action: 'Graph' }] }, expect: ['phaseListeners[0].graphProgram'] },
+    { name: 'action=Graph 的 graphProgram 必须存在', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ phase: 'OnApply', scope: 'Source', action: 'Graph', graphProgram: 'Graph.Ghost' }] }, expect: ['phaseListeners[0].graphProgram'] },
+    { name: 'action 不含 Graph 不能带 graphProgram', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ phase: 'OnExpire', scope: 'Source', action: 'Event', eventTag: 'Event.Explode', graphProgram: 'Graph.A' }] }, expect: ['phaseListeners[0].graphProgram'] },
+    { name: 'action=Event 缺 eventTag', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ phase: 'OnExpire', scope: 'Target', action: 'Event' }] }, expect: ['phaseListeners[0].eventTag'] },
+    { name: 'eventTag 必须是已登记的标签', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ phase: 'OnExpire', scope: 'Target', action: 'Event', eventTag: 'Event.Ghost' }] }, expect: ['phaseListeners[0].eventTag'] },
+    { name: 'action 不含 Event 不能带 eventTag', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ phase: 'OnApply', scope: 'Source', action: 'Graph', graphProgram: 'Graph.A', eventTag: 'Event.Explode' }] }, expect: ['phaseListeners[0].eventTag'] },
+    { name: '纯阶段不能派发事件', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ phase: 'OnPropose', scope: 'Target', action: 'Event', eventTag: 'Event.Explode' }] }, expect: ['phaseListeners[0].action'] },
+    { name: 'listenEffectId 必须存在', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: [{ listenEffectId: 'Effect.Ghost', phase: 'OnApply', scope: 'Source', action: 'Graph', graphProgram: 'Graph.A' }] }, expect: ['phaseListeners[0].listenEffectId'] },
+    { name: 'Instant 不能带监听器', template: { presetType: 'None', lifetime: 'Instant', phaseListeners: [{ phase: 'OnApply', scope: 'Source', action: 'Graph', graphProgram: 'Graph.A' }] }, expect: ['phaseListeners'] },
+    { name: '监听器最多 8 个', template: { presetType: 'None', lifetime: 'Infinite', phaseListeners: Array.from({ length: 9 }, () => ({ phase: 'OnApply', scope: 'Source', action: 'Graph', graphProgram: 'Graph.A' })) }, expect: ['phaseListeners'] },
+    { name: '旧写法 period 拦下', template: { presetType: 'None', lifetime: 'After', period: 3, duration: { durationTicks: 5, periodTicks: 3, clockId: 'FixedFrame' } }, expect: ['period'] },
+    { name: '旧写法标量 duration 拦下', template: { presetType: 'None', lifetime: 'After', duration: 5 }, expect: ['duration'] },
+    { name: '废弃的 lifecycleDeploy 拦下', template: { presetType: 'None', lifetime: 'Instant', lifecycleDeploy: {} }, expect: ['lifecycleDeploy'] },
+    { name: '效果分类（tags）最多一个', template: { presetType: 'None', lifetime: 'Instant', tags: ['Damage', 'Buff'] }, expect: ['tags'] },
+    { name: '效果分类项必须是非空字符串', template: { presetType: 'None', lifetime: 'Instant', tags: [''] }, expect: ['tags[0]'] },
+    { name: '绑定步骤 8 阶段 × pre/post = 16 不超 24', template: { presetType: 'None', lifetime: 'Infinite', phaseGraphs: Object.fromEntries(['OnPropose', 'OnCalculate', 'OnResolve', 'OnHit', 'OnApply', 'OnPeriod', 'OnExpire', 'OnRemove'].map((phase) => [phase, { pre: 'Graph.A', post: 'Graph.B' }])) }, expect: [] },
+  ];
+  violations.forEach(({ name, template, refs = BLOCK_REFS, expect }) => {
+    const issues = validateEffectTemplateBlocks(template, refs);
+    expect.forEach((field_path) => {
+      const hit = issues.find((item) => item.field_path === field_path);
+      assert.ok(hit, `${name}：期望在 ${field_path} 报错，实际 [${messages(issues) || '无问题'}]`);
+      assert.equal(hit.severity, 'error', name);
+      assert.ok(hit.message && hit.fix, `${name}：${field_path} 的问题要有 message 和 fix`);
+    });
+  });
+});
+
+test('三条路径共用同一份块级校验：运行时施加失败关闭、validateEffectTemplate 带出块问题、导出拦截', () => {
+  const { schema, world } = makeTestWorld();
+  const runtime = createEffectRuntime(world);
+  const hero = createGasEntity(world);
+  initBase(world, hero, new Array(schema.count).fill(0));
+  // 运行时施加：缺 hitEffect 的 projectile 模板整次失败关闭
+  const badProjectile = { id: 'Effect.Shot', presetType: 'LaunchProjectile', lifetime: 'Instant', projectile: { ...VALID_PROJECTILE, hitEffect: undefined } };
+  assert.match(messages(failure(() => runtime.applyEffect(hero, badProjectile)).issues), /projectile\.hitEffect: projectile\.hitEffect 必填/);
+  // validateEffectTemplate 也带出块级问题（编辑器保存经 validateEffect 查，运行时施加经这里查）
+  assert.match(messages(validateEffectTemplate({ id: 'E', lifetime: 'Instant', presetType: 'Displacement' })), /displacement: Displacement 预设必须带 displacement 块/);
+  // 块合法的模板照常通过（JS 运行时不执行这些块，只负责把不合法的拦下）
+  assert.deepEqual(validateEffectTemplate({ id: 'Effect.Plain', lifetime: 'Instant', writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: 1 } }] }), []);
+  // 导出：同样的块问题阻断导出，field_path 带效果前缀
+  const exported = buildGasRuntimeFiles({ effects: [{ effect_id: 'Effect.Shot', presetType: 'LaunchProjectile', lifetime: 'Instant', participatesInResponse: true, projectile: badProjectile.projectile }] });
+  assert.equal(exported.blocked, true);
+  assert.ok(exported.issues.some((item) => item.field_path === 'effects.Effect.Shot.projectile.hitEffect'), messages(exported.issues));
+});
+
