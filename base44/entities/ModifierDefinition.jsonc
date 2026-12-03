@@ -4,7 +4,7 @@
   "properties": {
     "modifier_name": {
       "type": "string",
-      "description": "\u4fee\u9970\u5668\u540d\u79f0"
+      "description": "\u4fee\u9970\u5668\u540d\uff0c\u5168\u5c40\u552f\u4e00\uff1bEffect.modifier_refs \u6309\u5b83\u5f15\u7528"
     },
     "description": {
       "type": "string",
@@ -12,11 +12,11 @@
     },
     "target_attribute_id": {
       "type": "string",
-      "description": "\u76ee\u6807 Computed \u5c5e\u6027 ID"
+      "description": "\u76ee\u6807\u5c5e\u6027 ID\uff0c\u5fc5\u987b\u662f Computed \u5c5e\u6027\uff08Direct \u5c5e\u6027\u4e0d\u80fd\u6302\u6301\u7eed\u7684\u901a\u9053\u8d21\u732e\uff09"
     },
     "channel": {
       "type": "string",
-      "description": "\u76ee\u6807\u901a\u9053\u540d\uff08\u5fc5\u987b\u5728\u76ee\u6807\u5c5e\u6027\u7684 channels \u4e2d\u58f0\u660e\uff0c\u4f8b\u5982 flat / pct_add / mul\uff09"
+      "description": "\u76ee\u6807\u901a\u9053\u540d\uff0c\u5fc5\u987b\u5728\u76ee\u6807\u5c5e\u6027\u7684 channels \u91cc\u58f0\u660e\uff0c\u4f8b\u5982 flat / pct_add / mul"
     },
     "eval_mode": {
       "type": "string",
@@ -24,8 +24,7 @@
         "Snapshot",
         "Live"
       ],
-      "default": "Snapshot",
-      "description": "\u6c42\u503c\u65f6\u673a\uff1aSnapshot\uff08\u65bd\u52a0\u65f6\u5feb\u7167\u4e00\u6b21\uff09\u6216 Live\uff08\u6bcf\u6b21\u91cd\u7b97\u52a8\u6001\u6c42\u503c\uff09"
+      "description": "\u6c42\u503c\u65f6\u673a\uff1aSnapshot\uff08\u65bd\u52a0\u65f6\u7b97\u4e00\u6b21\uff0c\u4e4b\u540e\u56fa\u5b9a\uff09\u6216 Live\uff08\u6bcf\u6b21\u91cd\u7b97\u90fd\u91cd\u65b0\u6c42\u503c\uff0c\u53ea\u6709\u56fe\u5e45\u5ea6\u6709\u610f\u4e49\uff09"
     },
     "source_kind": {
       "type": "string",
@@ -34,43 +33,30 @@
         "configKey",
         "graph"
       ],
-      "default": "const",
-      "description": "\u5e45\u5ea6\u6765\u6e90\uff1a\u5e38\u91cf\u3001\u914d\u7f6e\u952e\u6216\u5e45\u5ea6\u56fe"
+      "description": "\u5e45\u5ea6\u6765\u6e90\uff1a\u5e38\u91cf\u3001\u6240\u5c5e\u6548\u679c\u7684\u914d\u7f6e\u53c2\u6570\u3001\u6216\u5e45\u5ea6\u56fe"
     },
     "const_value": {
       "type": "number",
-      "default": 0,
-      "description": "\u5e38\u91cf\u5e45\u5ea6\u503c\uff08source_kind \u4e3a const \u65f6\u4f7f\u7528\uff09"
+      "description": "\u5e38\u91cf\u5e45\u5ea6\uff08source_kind \u4e3a const \u65f6\u5fc5\u586b\uff0c\u6709\u9650\u6570\u503c\uff09"
     },
     "config_key": {
       "type": "string",
-      "description": "\u914d\u7f6e\u53c2\u6570\u952e\u540d\uff08source_kind \u4e3a configKey \u65f6\u4f7f\u7528\uff09"
+      "description": "\u914d\u7f6e\u53c2\u6570\u540d\uff08source_kind \u4e3a configKey \u65f6\u5fc5\u586b\uff1b\u5f15\u7528\u5b83\u7684\u6548\u679c\u5fc5\u987b\u5728 configParams \u91cc\u58f0\u660e\u8fd9\u4e2a\u952e\uff09"
     },
     "magnitude_graph_id": {
       "type": "string",
-      "description": "\u5e45\u5ea6\u56fe ID\uff08source_kind \u4e3a graph \u65f6\u4f7f\u7528\uff09"
-    },
-    "stack_count": {
-      "type": "number",
-      "default": 1,
-      "description": "\u9ed8\u8ba4\u53e0\u5c42\u6570\uff08\u6a21\u62df\u5668\u9884\u89c8 Live \u5e45\u5ea6\u7528\uff09"
-    },
-    "config_params": {
-      "type": "array",
-      "items": {
-        "type": "number"
-      },
-      "description": "\u6700\u591a 3 \u4e2a\u914d\u7f6e\u53c2\u6570\u6570\u503c\uff08\u6a21\u62df\u5668\u9884\u89c8 Live \u5e45\u5ea6\u7528\uff09"
+      "description": "\u5e45\u5ea6\u56fe ID\uff08source_kind \u4e3a graph \u65f6\u5fc5\u586b\uff1b\u7528\u9014\u4e3a \u66f2\u7ebf / \u5e45\u5ea6 \u7684\u6570\u636e\u56fe\uff09"
     },
     "is_active": {
       "type": "boolean",
-      "default": true,
-      "description": "\u662f\u5426\u6fc0\u6d3b"
+      "description": "\u662f\u5426\u542f\u7528\uff1b\u505c\u7528\u7684\u5b9a\u4e49\u4e0d\u80fd\u88ab\u6548\u679c\u5f15\u7528\uff0c\u4e5f\u4e0d\u4f1a\u88ab\u5bfc\u51fa"
     }
   },
   "required": [
     "modifier_name",
     "target_attribute_id",
-    "channel"
+    "channel",
+    "eval_mode",
+    "source_kind"
   ]
 }
