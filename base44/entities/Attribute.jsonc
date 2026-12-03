@@ -44,10 +44,10 @@
       "type": "object",
       "properties": {
         "min": {
-          "description": "\u4e0b\u9650\uff1a\u56fa\u5b9a\u6570\u503c\u6216 {\"attr\": \"\u5c5e\u6027ID\"}"
+          "description": "\u4e0b\u9650\uff1a\u6070\u597d\u662f {\"const\": \u6570\u503c} \u6216 {\"attribute\": \"\u5c5e\u6027ID\"} \u4e4b\u4e00\uff0c\u4e24\u8005\u4e92\u65a5\uff1b\u7ed1\u5b9a\u7684\u5c5e\u6027\u4e0d\u80fd\u662f\u81ea\u5df1"
         },
         "max": {
-          "description": "\u4e0a\u9650\uff1a\u56fa\u5b9a\u6570\u503c\u6216 {\"attr\": \"\u5c5e\u6027ID\"}"
+          "description": "\u4e0a\u9650\uff1a\u6070\u597d\u662f {\"const\": \u6570\u503c} \u6216 {\"attribute\": \"\u5c5e\u6027ID\"} \u4e4b\u4e00\uff0c\u4e24\u8005\u4e92\u65a5\uff1b\u6267\u884c\u987a\u5e8f\u56fa\u5b9a\u4e3a max \u2192 min \u2192 clamp_graph_id"
         },
         "clamp_graph_id": {
           "type": "string",
@@ -82,7 +82,7 @@
               }
             }
           },
-          "description": "\u9608\u503c/\u8dc3\u8fc1\u89c4\u5219\u5217\u8868\uff08\u4f7f\u7528 Validation \u56fe\u5224\u5b9a\uff09"
+          "description": "\u9608\u503c / \u8dc3\u8fc1\u89c4\u5219\u5217\u8868\uff1b\u6bcf\u6761\u5fc5\u586b name\u3001event_tag\u3001validation_graph_id\uff0c\u53ef\u9009 params\uff08{ \u53c2\u6570\u540d: \u6570\u503c }\uff0c\u4f9b\u89c4\u5219\u56fe\u91cc\u7684 LoadConfigFloat \u8bfb\u53d6\uff09\u3002\u5bfc\u51fa\u6210\u4ee5\u89c4\u5219\u540d\u4e3a\u952e\u7684\u5b57\u5178"
         }
       },
       "description": "\u5c5e\u6027\u53d8\u5316\u4e8b\u4ef6\u914d\u7f6e"
@@ -90,6 +90,7 @@
   },
   "required": [
     "attribute_id",
-    "name"
+    "name",
+    "mode"
   ]
 }
