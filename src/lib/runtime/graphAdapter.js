@@ -86,7 +86,7 @@ function fromCanvas(id, def, kind, issues) {
   });
 
   // 输出节点是图的出口。没连到任何输出节点的节点不参与计算，也不进图：留着的话会被排进控制链，
-  // 让输出节点后面还挂着控制边。作者先放着备用的节点就这样，作为提醒报出来，不算错误。
+  // 让输出节点后面还挂着控制边。作者以为它算了、其实没算，是典型的静默跳过——按错误拦下，接上或者删掉才能保存。
   const byId = new Map(nodes.map((node, index) => [node.id, index]));
   const producersOf = new Map();
   (def.connections || []).forEach((connection) => {
@@ -108,7 +108,7 @@ function fromCanvas(id, def, kind, issues) {
   if (sinks.length) {
     nodes = nodes.filter((node, index) => {
       if (kept.has(index)) return true;
-      issues.push(problem('info', `graphs.${id}.nodes[${canvasIndex.get(node.id)}]`, `节点 ${node.id} 没有连到输出节点，不参与计算`, '接上，或者删掉'));
+      issues.push(problem('error', `graphs.${id}.nodes[${canvasIndex.get(node.id)}]`, `节点 ${node.id} 没有连到输出节点，不参与计算`, '把它接到下游，或者删掉；画布上的每个节点都必须参与计算'));
       return false;
     });
   }
