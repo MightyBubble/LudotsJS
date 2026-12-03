@@ -1,10 +1,12 @@
-import { Database, Filter, Tag, Link, MapPin, Box, GitMerge, ArrowUpDown, Hash, Percent, Network, Plus, Minus, Divide, Sigma, TrendingUp, Move, Palette, Download, Upload, X, Eye, CircleDot, CheckCircle, XCircle, Equal, ChevronRight, ChevronLeft, Layers, GitBranch, Repeat, Table, Crosshair } from 'lucide-react';
+import { Database, Filter, Tag, Link, MapPin, Box, GitMerge, ArrowUpDown, Hash, Percent, Network, Plus, Minus, Divide, Sigma, TrendingUp, Move, Palette, Download, Upload, X, Eye, CircleDot, CheckCircle, XCircle, Equal, ChevronRight, ChevronLeft, Layers, GitBranch, Table, Crosshair } from 'lucide-react';
 
 import { ACTION_NODE_TYPES } from './actionNodes';
 import { PURE_NODE_TYPES } from './pureNodes';
 import { EFFECT_ACTION_NODE_TYPES } from './effectActionNodes';
 import { LUDOTS_GRAPH_NODE_TYPES } from './ludotsGraphNodes';
 import { LEVEL_BLUEPRINT_NODE_TYPES } from './levelBlueprintNodes';
+import { GAS_FORMULA_NODE_TYPES, GAS_OUTPUT_NODE_TYPES } from './gasFormulaNodes';
+import { GAS_GRAPH_USAGES, returnTypeForUsage } from '@/lib/runtime/gasGraphAuthoring';
 
 // 类型颜色映射
 export const TYPE_COLORS = {
@@ -792,23 +794,33 @@ export const NODE_TYPES = {
   ...ACTION_NODE_TYPES,
   ...EFFECT_ACTION_NODE_TYPES,
   ...LUDOTS_GRAPH_NODE_TYPES,
-  ...LEVEL_BLUEPRINT_NODE_TYPES
+  ...LEVEL_BLUEPRINT_NODE_TYPES,
+  ...GAS_FORMULA_NODE_TYPES,
+  ...GAS_OUTPUT_NODE_TYPES
 };
+
+const isContractUsage = (usage) => typeof usage === 'string' && Object.prototype.hasOwnProperty.call(GAS_GRAPH_USAGES, usage);
 
 // 根据graphType获取可用节点（graphType: data / query / function / action）
 // 动作图额外可用所有纯函数图节点（纯求值，无副作用）
-export function getAvailableNodes(graphType) {
+// usage 是合同图用途（attribute_calculation / validation / curve）。合同图是 GAS 运行时读的图，只放这个用途允许的
+// 合同算子和输出节点；其它图（通用数据图、查询图、动作图）不放合同算子——没有运行时会去算它们。
+export function getAvailableNodes(graphType, usage) {
   return Object.entries(NODE_TYPES)
     .filter(([_, config]) => !config.hidden && (
-      config.graphTypes.includes(graphType) ||
-      (graphType === 'action' && config.graphTypes.includes('function'))
+      isContractUsage(usage)
+        ? config.graphTypes.includes(graphType) && (config.gasContract ? config.gasUsages.includes(usage) : config.gasOutput === returnTypeForUsage(usage))
+        : !config.gasContract && (
+          config.graphTypes.includes(graphType) ||
+          (graphType === 'action' && config.graphTypes.includes('function'))
+        )
     ))
     .map(([type, config]) => ({ type, ...config }));
 }
 
 // 根据graphType获取分类
-export function getCategories(graphType) {
-  const nodes = getAvailableNodes(graphType);
+export function getCategories(graphType, usage) {
+  const nodes = getAvailableNodes(graphType, usage);
   return [...new Set(nodes.map(n => n.category))];
 }
 
