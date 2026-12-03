@@ -24,7 +24,8 @@ export const EFFECT_PRESETS = {
   CompleteProgression: { components: [], fields: ['progression'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('CompleteProgression') } },
   SubmitOrderFromBlackboard: { components: [], fields: ['submitOrderFromBlackboard'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('SubmitOrderFromBlackboard') } },
   DeployConsumeSource: { components: [], fields: [], allowedLifetimes: ['Instant'], handlers: { OnApply: graph('Graph.Lifecycle.DeployConsumeSource') } },
-  RevealArea: { components: ['RevealAreaParams', 'DurationParams'], fields: ['revealArea', 'duration'], allowedLifetimes: ['Instant', 'After'], handlers: { OnApply: builtin('RevealArea'), OnPeriod: builtin('RevealArea'), OnRemove: builtin('DecayRevealArea') } },
+  // revealArea 必填；duration 只在 After 时必填（C#：After 还要求 periodTicks > 0）。Instant 不能带 duration。
+  RevealArea: { components: ['RevealAreaParams', 'DurationParams'], fields: ['revealArea'], optionalFields: ['duration'], allowedLifetimes: ['Instant', 'After'], handlers: { OnApply: builtin('RevealArea'), OnPeriod: builtin('RevealArea'), OnRemove: builtin('DecayRevealArea') } },
 };
 
 const runtimeHandler = (handler) => handler?.type === 'builtin' ? builtin(handler.id) : handler?.type === 'graph' ? graph(handler.id) : null;
