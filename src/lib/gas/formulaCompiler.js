@@ -72,6 +72,10 @@ export const VALUE_GRAPH_OPS = Object.freeze({
   AndBool: op(T_BOOL, { a: T_BOOL, b: T_BOOL }, { csharp: 'sugar' }),
   OrBool: op(T_BOOL, { a: T_BOOL, b: T_BOOL }, { csharp: 'sugar' }),
   NotBool: op(T_BOOL, { value: T_BOOL }, { csharp: 'sugar' }),
+  // 画布是纯数据流，没有控制边。条件分支用 SelectFloat 表达，引擎侧编译成 BranchBool 加两个返回。
+  SelectFloat: op(T_FLOAT, { condition: T_BOOL, a: T_FLOAT, b: T_FLOAT }, { csharp: 'planned' }),
+  // 只用于幅度图：条件成立表示这次贡献不生效（等价于走到 HaltSkip），不计入通道的任何统计量。
+  SkipWhen: op(T_FLOAT, { condition: T_BOOL, value: T_FLOAT }, { purposes: ['magnitude'], csharp: 'planned' }),
   LoadProposedValue: op(T_FLOAT, {}, { purposes: ['clamp'] }),
   LoadPreviousValue: op(T_FLOAT, {}, { purposes: ['clamp'] }),
   LoadTriggerOldValue: op(T_FLOAT, {}, { purposes: ['rule'] }),
@@ -429,6 +433,7 @@ export function compileValueGraph(graph, options = {}) {
       const inValue = 'value' in valueSpec.inputs ? regOf[locateInput(index, 'value', valueSpec.inputs.value)] : 0;
       const inMin = 'min' in valueSpec.inputs ? regOf[locateInput(index, 'min', T_FLOAT)] : 0;
       const inMax = 'max' in valueSpec.inputs ? regOf[locateInput(index, 'max', T_FLOAT)] : 0;
+      const inCondition = 'condition' in valueSpec.inputs ? regOf[locateInput(index, 'condition', T_BOOL)] : 0;
       if (problems.length) continue;
       const d = regOf[index];
       let step;
@@ -469,6 +474,8 @@ export function compileValueGraph(graph, options = {}) {
         case 'AndBool': step = () => { B[d] = B[inA] & B[inB]; return NEXT; }; break;
         case 'OrBool': step = () => { B[d] = B[inA] | B[inB]; return NEXT; }; break;
         case 'NotBool': step = () => { B[d] = B[inValue] ^ 1; return NEXT; }; break;
+        case 'SelectFloat': step = () => { F[d] = B[inCondition] ? F[inA] : F[inB]; return NEXT; }; break;
+        case 'SkipWhen': step = () => (B[inCondition] ? HALT_SKIP : (F[d] = F[inValue], NEXT)); break;
         default: step = () => NEXT;
       }
       code[pc] = step;
