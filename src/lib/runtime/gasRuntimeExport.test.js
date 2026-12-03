@@ -80,23 +80,28 @@ const attributes = {
   Strength: { mode: 'Computed', channels: CHANNELS, calcGraph: STANDARD_STAT_GRAPH_ID },
 };
 const graphs = [canvasAttack, { graph_id: perStack.id, kind: 'Formula', graph_definition: JSON.stringify(perStack) }];
+
+// 修饰器定义：按名字被 Effect.modifier_refs 引用，导出时内联进 modifiers[]。
+const modifierDefinitions = [
+  { modifier_name: 'Mod.MaxUp', target_attribute_id: 'MaxHealth', channel: 'flat', eval_mode: 'Snapshot', source_kind: 'const', const_value: 50, is_active: true },
+  { modifier_name: 'Mod.Chill', target_attribute_id: 'MoveSpeed', channel: 'slow', eval_mode: 'Snapshot', source_kind: 'const', const_value: 0.3, is_active: true },
+  { modifier_name: 'Mod.PerStack', target_attribute_id: 'AttackPower', channel: 'flat', eval_mode: 'Live', source_kind: 'graph', magnitude_graph_id: 'ModA.Graph.PerStack', is_active: true },
+];
 const effects = [
-  { effect_id: 'Effect.Hit', presetType: 'InstantDamage', lifetime: 'Instant', participatesInResponse: true, modifiers: [{ attribute: 'Health', op: 'Add', value: -50 }] },
-  { effect_id: 'Effect.MaxUp', presetType: 'Buff', lifetime: 'After', duration: { durationTicks: 90 }, participatesInResponse: false, modifiers: [{ attribute: 'MaxHealth', op: 'Add', value: 50 }] },
+  { effect_id: 'Effect.Hit', presetType: 'InstantDamage', lifetime: 'Instant', participatesInResponse: true, writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: -50 } }] },
+  { effect_id: 'Effect.MaxUp', presetType: 'Buff', lifetime: 'After', duration: { durationTicks: 90 }, participatesInResponse: false, modifier_refs: ['Mod.MaxUp'] },
   {
     effect_id: 'Effect.Frost', presetType: 'Buff', lifetime: 'Infinite', participatesInResponse: false,
     writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: -1 } }],
-    modifiers: [
-      { attribute: 'MoveSpeed', channel: 'slow', source: { const: 0.3 } },
-      { attribute: 'AttackPower', channel: 'flat', source: { graph: 'ModA.Graph.PerStack', eval: 'Live' } },
-    ],
+    modifier_refs: ['Mod.Chill', 'Mod.PerStack'],
   },
 ];
+const pack = (overrides = {}) => buildGasRuntimeFiles({ attributes, graphs, effects, modifierDefinitions, ...overrides });
 
 const messages = (result) => result.issues.map((item) => `${item.field_path}: ${item.message}`).join('\n');
 
 test('导出整包：属性、图、效果三份文件', () => {
-  const result = buildGasRuntimeFiles({ attributes, graphs, effects });
+  const result = pack();
   assert.equal(result.blocked, false, messages(result));
   const { files } = result;
   assert.deepEqual(Object.keys(files), ['GAS/attributes.json', 'GAS/graphs.json', 'GAS/effects.json']);
@@ -111,12 +116,13 @@ test('导出整包：属性、图、效果三份文件', () => {
   const [frost, hit, maxUp] = files['GAS/effects.json'];
   assert.deepEqual(hit.writes, [{ attribute: 'Health', op: 'AddCurrent', source: { const: -50 } }]);
   assert.equal('modifiers' in hit, false);
-  assert.deepEqual(maxUp.modifiers, [{ attribute: 'MaxHealth', channel: 'flat', source: { const: 50 } }]);
+  // 引用的修饰器定义在这里内联：属性、通道、求值时机、来源四样。
+  assert.deepEqual(maxUp.modifiers, [{ attribute: 'MaxHealth', channel: 'flat', eval: 'Snapshot', source: { const: 50 } }]);
   assert.deepEqual(frost.writes, effects[2].writes);
-  // eval 在修改器这一层，不在 source 里；输入里写在了 source 内也会被归一。
+  assert.equal('modifier_refs' in frost, false, '引用是作者态的东西，引擎文件里只有内联结果');
   assert.deepEqual(frost.modifiers, [
-    { attribute: 'MoveSpeed', channel: 'slow', source: { const: 0.3 } },
-    { attribute: 'AttackPower', channel: 'flat', source: { graph: 'ModA.Graph.PerStack' }, eval: 'Live' },
+    { attribute: 'MoveSpeed', channel: 'slow', eval: 'Snapshot', source: { const: 0.3 } },
+    { attribute: 'AttackPower', channel: 'flat', eval: 'Live', source: { graph: 'ModA.Graph.PerStack' } },
   ]);
 
   assert.deepEqual(result.summary, { attributes: 5, computed: 4, direct: 1, graphs: 5, coreGraphs: 3, effects: 3, writes: 2, modifiers: 3 });
@@ -126,7 +132,7 @@ test('导出整包：属性、图、效果三份文件', () => {
 });
 
 test('导出的三份文件能被直接装载并跑出正确结果', () => {
-  const { files } = buildGasRuntimeFiles({ attributes, graphs, effects });
+  const { files } = pack();
   const graphById = Object.fromEntries(files['GAS/graphs.json'].map((graph) => [graph.id, graph]));
   const schema = compileDefinitions(files['GAS/attributes.json'], graphById, { magnitudeGraphIds: ['ModA.Graph.PerStack'] });
   const world = createWorld(schema, 2);
@@ -141,13 +147,13 @@ test('导出的三份文件能被直接装载并跑出正确结果', () => {
 });
 
 test('导出结果是确定的：同样的输入两次导出逐字节相同', () => {
-  const first = JSON.stringify(buildGasRuntimeFiles({ attributes, graphs, effects }).files);
-  const second = JSON.stringify(buildGasRuntimeFiles({ effects, graphs, attributes }).files);
+  const first = JSON.stringify(pack().files);
+  const second = JSON.stringify(buildGasRuntimeFiles({ effects, graphs, attributes, modifierDefinitions }).files);
   assert.equal(first, second);
 });
 
 const blocked = (overrides) => {
-  const result = buildGasRuntimeFiles({ attributes, graphs, effects, ...overrides });
+  const result = pack(overrides);
   assert.equal(result.blocked, true, '应当阻断导出');
   assert.equal(result.files, null);
   return messages(result);
@@ -155,14 +161,32 @@ const blocked = (overrides) => {
 
 test('这些问题会阻断导出', () => {
   assert.match(blocked({ attributes: { A: { mode: 'Computed' } }, graphs: [], effects: [] }), /Computed 属性必须绑定 calcGraph/);
-  assert.match(blocked({ effects: [{ effect_id: 'E', lifetime: 'After', modifiers: [{ attribute: 'Health', op: 'Add', value: 5 }] }] }), /持续修改器只能指向 Computed 属性/);
-  assert.match(blocked({ effects: [{ effect_id: 'E', lifetime: 'After', modifiers: [{ attribute: 'MoveSpeed', op: 'Add', value: 5 }] }] }), /没有声明通道/);
-  assert.match(blocked({ effects: [{ effect_id: 'E', lifetime: 'Instant', modifiers: [{ attribute: 'Health', op: 'Multiply', value: 0.5 }] }] }), /即时效果的 Multiply/);
   assert.match(blocked({ graphs: [canvasBlackboard], attributes: { A: { mode: 'Computed', calcGraph: 'ModA.Graph.Legacy' } }, effects: [] }), /类型 blackboard_get 无法转成引擎 op/);
-  assert.match(blocked({ effects: [{ effect_id: 'E', lifetime: 'Infinite', modifiers: [{ attribute: 'MoveSpeed', channel: 'slow', source: { graph: 'ModA.Graph.PerStack' } }] }] }), /图幅度必须声明 eval/);
   assert.match(blocked({ effects: [{ effect_id: 'E', lifetime: 'Instant', writes: [{ attribute: 'AttackPower', op: 'AddCurrent', source: { const: 1 } }] }] }), /AddCurrent 只能用于 Direct 属性/);
-  assert.match(blocked({ effects: [{ effect_id: 'E', lifetime: 'Instant', modifiers: [{ attribute: 'MoveSpeed', channel: 'slow', source: { const: 0.1 } }] }] }), /Instant 效果不能挂持续的通道修改器/);
   assert.match(blocked({ effects: [{ effect_id: 'E', lifetime: 'Instant', writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: 1, configKey: 'x' } }] }] }), /source 必须恰好是 const、configKey、graph 之一/);
+
+  // 旧的 modifiers[] 写法不再被接受：导出器只认 writes[] + modifier_refs。
+  assert.match(blocked({ effects: [{ effect_id: 'E', lifetime: 'Instant', modifiers: [{ attribute: 'Health', op: 'Add', value: -5 }] }] }), /modifiers\[\] 是旧的写法/);
+  const useRef = (patch = {}, extra = {}) => pack({
+    effects: [{ effect_id: 'E', lifetime: 'After', modifier_refs: ['Mod.X'], ...extra }],
+    modifierDefinitions: [...modifierDefinitions, { modifier_name: 'Mod.X', target_attribute_id: 'MaxHealth', channel: 'flat', eval_mode: 'Snapshot', source_kind: 'const', const_value: 1, is_active: true, ...patch }],
+  });
+  assert.match(messages(useRef({ target_attribute_id: 'Health' })), /持续修改器只能指向 Computed 属性/);
+  assert.match(messages(useRef({ target_attribute_id: 'MoveSpeed', channel: 'flat' })), /没有声明通道/);
+  assert.match(messages(useRef({}, { lifetime: 'Instant' })), /Instant 效果不能挂持续的通道修改器/);
+  assert.match(messages(useRef({ source_kind: 'graph', magnitude_graph_id: 'ModA.Graph.PerStack', eval_mode: '' })), /求值时机必须是 Snapshot 或 Live/);
+  assert.match(messages(useRef({ source_kind: 'graph', magnitude_graph_id: '' })), /没有给出 magnitude_graph_id/);
+  assert.match(messages(useRef({ source_kind: 'configKey', config_key: 'ratio' })), /效果没有声明配置参数「ratio」/);
+  assert.match(messages(useRef({ is_active: false })), /已停用/);
+  assert.match(messages(pack({ effects: [{ effect_id: 'E', lifetime: 'After', modifier_refs: ['Mod.Nowhere'] }] })), /找不到修饰器「Mod.Nowhere」/);
+  assert.match(messages(pack({ modifierDefinitions: [...modifierDefinitions, { modifier_name: 'Mod.Chill' }] })), /修饰器名字重复：Mod.Chill/);
+});
+
+test('通用数据图不属于 GAS 合同，导出时跳过', () => {
+  const general = { graph_id: 'General.Legacy', usage: 'general', graph_definition: canvasBlackboard.graph_definition };
+  const result = pack({ graphs: [...graphs, general] });
+  assert.equal(result.blocked, false, messages(result));
+  assert.equal(result.files['GAS/graphs.json'].some((graph) => graph.id === 'General.Legacy'), false);
 });
 
 test('画布格式：没有输出节点时自动补返回节点，UI 字段不进引擎文件', () => {
@@ -272,22 +296,28 @@ test('导入 LudotsJS 旧模型的属性记录', () => {
   assert.ok(issues.some((item) => item.severity === 'error' && item.message.includes('缺少计算图')));
 });
 
-test('导入引擎的旧效果：按目标属性的模式映射', () => {
-  const { effects, issues } = importEngineEffects([
+test('导入引擎的旧效果：按目标属性的模式映射，持续的通道贡献拆成修饰器定义', () => {
+  const { effects, modifierDefinitions, issues } = importEngineEffects([
     { id: 'E.Hit', lifetime: 'Instant', presetType: 'InstantDamage', modifiers: [{ attribute: 'Health', op: 'Add', value: -50 }] },
     { id: 'E.ArmorUp', lifetime: 'After', modifiers: [{ attribute: 'Armor', op: 'Add', value: 10 }] },
   ], { Health: { mode: 'Direct' }, Armor: { mode: 'Computed', channels: CHANNELS } });
   assert.deepEqual(issues, []);
   assert.deepEqual(effects[0].writes, [{ attribute: 'Health', op: 'AddCurrent', source: { const: -50 } }]);
   assert.equal('modifiers' in effects[0], false);
-  assert.deepEqual(effects[1].modifiers, [{ attribute: 'Armor', channel: 'flat', source: { const: 10 } }]);
+  assert.deepEqual(effects[1].modifier_refs, ['E.ArmorUp.mod0']);
+  assert.deepEqual(modifierDefinitions, [{
+    modifier_name: 'E.ArmorUp.mod0', description: '从引擎效果 E.ArmorUp 导入', target_attribute_id: 'Armor', channel: 'flat',
+    eval_mode: 'Snapshot', source_kind: 'const', const_value: 10, config_key: '', magnitude_graph_id: '', is_active: true,
+  }]);
 });
 
 test('往返：导出 → 导入 → 再导出，三份文件完全相同', () => {
-  const first = buildGasRuntimeFiles({ attributes, graphs, effects });
+  const first = pack();
   const { package: imported, issues } = importGasRuntimeFiles(first.files);
   assert.deepEqual(issues, []);
   assert.deepEqual(imported.graphs.map((graph) => graph.graph_id), ['ModA.Graph.AttackFromStrength', 'ModA.Graph.PerStack']);
+  assert.deepEqual(imported.modifierDefinitions.map((definition) => definition.modifier_name), ['Effect.Frost.mod0', 'Effect.Frost.mod1', 'Effect.MaxUp.mod0']);
+  assert.deepEqual(imported.effects.find((effect) => effect.effect_id === 'Effect.Frost').modifier_refs, ['Effect.Frost.mod0', 'Effect.Frost.mod1']);
   const second = buildGasRuntimeFiles(imported);
   assert.equal(second.blocked, false, messages(second));
   assert.deepEqual(second.files, first.files);
@@ -295,7 +325,7 @@ test('往返：导出 → 导入 → 再导出，三份文件完全相同', () =
 });
 
 test('往返之后再导入一次仍然相同', () => {
-  const files = buildGasRuntimeFiles({ attributes, graphs, effects }).files;
+  const files = pack().files;
   const once = importGasRuntimeFiles(files).package;
   const twice = importGasRuntimeFiles(buildGasRuntimeFiles(once).files).package;
   assert.deepEqual(twice, once);
