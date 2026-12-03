@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -331,11 +331,17 @@ export default function UnifiedGraphEditorPage() {
     setFocusRequest(null);
   };
 
+  // ?graph=<id> 深链：动作图、数据图、函数图各有各的 id 字段，按哪个都认。只生效一次，之后作者切换到别的图不会被它拉回来。
+  const graphIdOf = (item) => item?.action_id ?? item?.graph_id ?? item?.function_id;
+  const openedDeepLink = useRef(null);
   useEffect(() => {
-    if (!requestedGraphId || selectedGraph?.action_id === requestedGraphId) return;
-    const graph = allGraphs.find(item => item.entity_type === 'ActionGraph' && item.action_id === requestedGraphId);
-    if (graph) { setSelectedGraph(graph); openGraph(graph); }
-  }, [requestedGraphId, allGraphs, selectedGraph?.action_id]);
+    if (!requestedGraphId || openedDeepLink.current === requestedGraphId || graphIdOf(selectedGraph) === requestedGraphId) return;
+    const graph = allGraphs.find(item => graphIdOf(item) === requestedGraphId);
+    if (!graph) return;
+    openedDeepLink.current = requestedGraphId;
+    setSelectedGraph(graph);
+    openGraph(graph);
+  }, [requestedGraphId, allGraphs]);
 
   // 合同图：按用途实时编译。通过 = 这张图此刻能当属性公式 / 钳制 / 事件规则 / 幅度用；不通过 = 问题清单，保存被拦。
   const contractUsage = contractUsageOf(currentGraph);
