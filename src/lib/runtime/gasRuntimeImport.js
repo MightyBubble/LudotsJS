@@ -89,23 +89,56 @@ export function importLegacyAttributeRecords(records, options = {}) {
   return { definitions, issues };
 }
 
-/** 引擎的 effects.json（旧的三算子修改器）→ 新写法的效果记录。 */
-export function importEngineEffects(effectsJson, definitions = {}) {
+/**
+ * 引擎合同里内联的 modifiers[] → 修饰器定义记录 + 效果记录里的 modifier_refs。
+ * 引擎文件把持续的通道贡献内联在效果里；作者态按名字引用可复用的修饰器定义，所以这里给每条起名「效果id.mod序号」。
+ */
+function splitModifiers(engineEffects, issues) {
   const effects = [];
-  const issues = [];
-  for (const effect of effectsJson || []) {
-    const { id, modifiers, ...rest } = effect;
+  const modifierDefinitions = [];
+  for (const { id, modifiers, ...rest } of engineEffects) {
     const record = { effect_id: id, ...rest };
-    if (Array.isArray(modifiers) && modifiers.length) {
-      const unknownMode = modifiers.some((modifier) => !definitions[modifier.attribute]);
-      if (unknownMode) issues.push(issue('info', `effects.${id}.modifiers`, '有修改器指向尚未导入的属性，按计算型属性映射', '导入属性定义后重新导出即可得到准确结果'));
-      const mapped = convertLegacyModifiers({ effect_id: id, lifetime: effect.lifetime, modifiers }, definitions, issues);
-      if (mapped.writes.length) record.writes = mapped.writes;
-      if (mapped.modifiers.length) record.modifiers = mapped.modifiers;
-    }
+    if (Array.isArray(modifiers) && modifiers.length) record.modifier_refs = [];
+    (modifiers || []).forEach((modifier, index) => {
+      const name = `${id}.mod${index}`;
+      const sourceKind = typeof modifier.source?.const === 'number' ? 'const'
+        : typeof modifier.source?.configKey === 'string' ? 'configKey'
+          : typeof modifier.source?.graph === 'string' ? 'graph' : null;
+      if (!sourceKind) { issues.push(issue('error', `effects.${id}.modifiers[${index}].source`, 'source 必须恰好是 const、configKey、graph 之一', '只保留一种来源')); return; }
+      modifierDefinitions.push({
+        modifier_name: name,
+        description: `从引擎效果 ${id} 导入`,
+        target_attribute_id: modifier.attribute,
+        channel: modifier.channel,
+        eval_mode: modifier.eval ?? 'Snapshot',
+        source_kind: sourceKind,
+        const_value: sourceKind === 'const' ? modifier.source.const : undefined,
+        config_key: sourceKind === 'configKey' ? modifier.source.configKey : '',
+        magnitude_graph_id: sourceKind === 'graph' ? modifier.source.graph : '',
+        is_active: true,
+      });
+      record.modifier_refs.push(name);
+    });
     effects.push(record);
   }
-  return { effects, issues };
+  return { effects, modifierDefinitions, issues };
+}
+
+/** 引擎的 effects.json → 作者态的效果记录 + 修饰器定义。旧的三算子修改器按目标属性的模式映射后，同样拆成引用。 */
+export function importEngineEffects(effectsJson, definitions = {}) {
+  const issues = [];
+  const engineEffects = [];
+  for (const effect of effectsJson || []) {
+    const { id, modifiers, ...rest } = effect;
+    const legacy = (modifiers || []).some((modifier) => 'op' in modifier || !('channel' in modifier));
+    if (!legacy) { engineEffects.push(effect); continue; }
+    const unknownMode = (modifiers || []).some((modifier) => !definitions[modifier.attribute]);
+    if (unknownMode) issues.push(issue('info', `effects.${id}.modifiers`, '有修改器指向尚未导入的属性，按计算型属性映射', '导入属性定义后重新导出即可得到准确结果'));
+    const mapped = convertLegacyModifiers({ effect_id: id, lifetime: effect.lifetime, modifiers }, definitions, issues);
+    engineEffects.push({ ...rest, id, ...(mapped.writes.length ? { writes: mapped.writes } : {}), ...(mapped.modifiers.length ? { modifiers: mapped.modifiers } : {}) });
+  }
+  const split = splitModifiers(engineEffects, issues);
+  return split;
 }
 
 /** 引擎文件三件套 → 导出器的输入。Core 标准图由导出器自己补，这里不重复带。 */
@@ -119,6 +152,6 @@ export function importGasRuntimeFiles(files = {}) {
   const graphs = (Array.isArray(graphsFile) ? graphsFile : [])
     .filter((graph) => !(graph.id in CORE_GRAPHS))
     .map((graph) => ({ graph_id: graph.id, kind: graph.kind, graph_definition: graph }));
-  const effects = (Array.isArray(effectsFile) ? effectsFile : []).map(({ id, ...rest }) => ({ effect_id: id, ...rest }));
-  return { package: { attributes, graphs, effects }, issues };
+  const { effects, modifierDefinitions } = splitModifiers(Array.isArray(effectsFile) ? effectsFile : [], issues);
+  return { package: { attributes, graphs, effects, modifierDefinitions }, issues };
 }
