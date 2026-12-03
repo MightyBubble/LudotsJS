@@ -14,6 +14,7 @@ import { VALUE_GRAPH_OPS, compileValueGraph } from '../gas/formulaCompiler.js';
 import { ContractError } from '../gas/errors.js';
 import { issue } from '../gas/errors.js';
 import { toEngineGraph, CANVAS_OUTPUT_TYPES } from './graphAdapter.js';
+import { CORE_GRAPHS } from './coreGraphs.js';
 
 const problem = (severity, field_path, message, fix) => issue(severity, field_path, message, fix);
 
@@ -150,62 +151,68 @@ const indexByName = (names) => {
 };
 
 /**
- * 把问题对回画布节点。适配器的问题带画布下标；编译器的问题带引擎节点 id——它要么就是画布节点 id，
- * 要么是适配器给没连线的端口补出来的常量「画布节点 id__端口」。对不上（图级问题）时为 null。
+ * 把问题对回节点。适配器的问题带画布下标；编译器的问题带引擎节点 id——对画布图来说它要么就是画布节点 id，
+ * 要么是适配器给没连线的端口补出来的常量「画布节点 id__端口」；对引擎格式的图就是节点 id 本身。对不上（图级问题）时为 null。
  */
-function canvasNodeIdOf(canvas, fieldPath) {
-  const indexed = /nodes\[(\d+)\]/.exec(String(fieldPath));
-  if (indexed) return canvas.nodes[Number(indexed[1])]?.id ?? null;
+function canvasNodeIdOf(view, fieldPath) {
   const [first] = String(fieldPath).split('.');
   if (!first) return null;
-  if (canvas.nodes.some((node) => node.id === first)) return first;
+  if (!view) return first;
+  const indexed = /nodes\[(\d+)\]/.exec(String(fieldPath));
+  if (indexed) return view.nodes[Number(indexed[1])]?.id ?? null;
+  if (view.nodes.some((node) => node.id === first)) return first;
   const cut = first.lastIndexOf('__');
-  return cut > 0 && canvas.nodes.some((node) => node.id === first.slice(0, cut)) ? first.slice(0, cut) : null;
+  return cut > 0 && view.nodes.some((node) => node.id === first.slice(0, cut)) ? first.slice(0, cut) : null;
 }
 
-const annotate = (canvas, issues) => issues.map((item) => ({ ...item, node_id: canvasNodeIdOf(canvas, item.field_path) }));
+const annotate = (view, issues) => issues.map((item) => ({ ...item, node_id: canvasNodeIdOf(view, item.field_path) }));
 
 const typeName = (type) => (type === 'boolean' ? '布尔' : '数值');
 
 /**
- * 校验一张画布上的合同图。canvas 是 { id, usage, return_type, nodes, connections }，
+ * 校验一张合同图。三种输入都认：
+ *   - 数据图记录 { graph_id, usage, return_type, graph_definition }（graph_definition 是 JSON 字符串或对象）
+ *   - 画布对象 { id, usage, return_type, nodes, connections }
+ *   - 引擎格式的图（Core 标准图），节点带 op；这时要显式给 usage
  * context 是 { attributes: [{ attribute_id, channels: string[] }], tags: string[] }。
  * 同一个 usage 可能对应几个用途（属性计算图既能当公式也能当钳制），任一用途编译通过即合法，并回报是哪个用途。
  * 每条问题都带 node_id（能对到画布节点时），界面用它定位。
  */
-export function validateContractGraph(canvas, context = {}) {
-  const usage = contractUsageOf(canvas);
-  if (!usage) return { ok: false, usage: null, purpose: null, issues: [problem('error', 'usage', `用途「${canvas?.usage}」不是合同图用途`, '把图的用途设为 attribute_calculation、validation 或 curve')] };
-  const nodes = canvas.nodes || [];
-  const connections = canvas.connections || [];
-  const view = { nodes, connections };
+export function validateContractGraph(record, context = {}) {
+  const usage = contractUsageOf(record);
+  if (!usage) return { ok: false, usage: null, purpose: null, issues: [problem('error', 'usage', `用途「${record?.usage}」不是合同图用途`, '把图的用途设为 attribute_calculation、validation 或 curve')] };
+  const id = record.graph_id ?? record.id;
+  const view = canvasViewOf(record);
 
-  // 出口是显式的：合同图必须自己画输出节点，而且类型跟用途一致。
+  // 出口是显式的：画布上的合同图必须自己画输出节点，而且类型跟用途一致。引擎格式的图由编译器全程把关。
   const expected = returnTypeForUsage(usage);
-  const outputs = nodes.filter((node) => Object.prototype.hasOwnProperty.call(CANVAS_OUTPUT_TYPES, node.type));
-  if (canvas.return_type !== undefined && canvas.return_type !== expected) {
-    return { ok: false, usage, purpose: null, issues: [problem('error', 'return_type', `用途「${USAGE_LABELS[usage]}」的图必须返回${typeName(expected)}，这张图声明的是 ${canvas.return_type}`, `把出口类型改成 ${expected}`)] };
+  if (record.return_type !== undefined && record.return_type !== expected) {
+    return { ok: false, usage, purpose: null, issues: [problem('error', 'return_type', `用途「${USAGE_LABELS[usage]}」的图必须返回${typeName(expected)}，这张图声明的是 ${record.return_type}`, `把出口类型改成 ${expected}`)] };
   }
-  if (outputs.length === 0) {
-    return { ok: false, usage, purpose: null, issues: [problem('error', 'nodes', '画布上没有输出节点', '放一个输出节点，把要返回的值接到它的「返回值」端口')] };
-  }
-  if (outputs.length > 1) {
-    const extras = outputs.slice(1).map((node) => problem('error', `nodes[${nodes.indexOf(node)}].type`, `输出节点「${node.id}」是多出来的`, '一张图只能有一个输出节点，删掉多余的'));
-    return { ok: false, usage, purpose: null, issues: annotate(view, extras) };
-  }
-  const [output] = outputs;
-  if (OUTPUT_RETURN_TYPES[output.type] !== expected) {
-    const [wrong] = annotate(view, [problem('error', `nodes[${nodes.indexOf(output)}].type`, `这张图要返回${typeName(expected)}，输出节点却是${typeName(OUTPUT_RETURN_TYPES[output.type])}型`, `换一个「输出（${typeName(expected)}）」节点`)]);
-    return { ok: false, usage, purpose: null, issues: [wrong] };
+  if (view) {
+    const { nodes } = view;
+    const outputs = nodes.filter((node) => Object.prototype.hasOwnProperty.call(CANVAS_OUTPUT_TYPES, node.type));
+    if (outputs.length === 0) {
+      return { ok: false, usage, purpose: null, issues: [problem('error', 'nodes', '画布上没有输出节点', '放一个输出节点，把要返回的值接到它的「返回值」端口')] };
+    }
+    if (outputs.length > 1) {
+      const extras = outputs.slice(1).map((node) => problem('error', `nodes[${nodes.indexOf(node)}].type`, `输出节点「${node.id}」是多出来的`, '一张图只能有一个输出节点，删掉多余的'));
+      return { ok: false, usage, purpose: null, issues: annotate(view, extras) };
+    }
+    if (OUTPUT_RETURN_TYPES[outputs[0].type] !== expected) {
+      const [wrong] = annotate(view, [problem('error', `nodes[${nodes.indexOf(outputs[0])}].type`, `这张图要返回${typeName(expected)}，输出节点却是${typeName(OUTPUT_RETURN_TYPES[outputs[0].type])}型`, `换一个「输出（${typeName(expected)}）」节点`)]);
+      return { ok: false, usage, purpose: null, issues: [wrong] };
+    }
   }
 
-  const record = { graph_id: canvas.id, usage, return_type: expected, graph_definition: { nodes, connections } };
   const { graph, issues } = toEngineGraph(record);
   if (!graph) return { ok: false, usage, purpose: null, issues: annotate(view, issues) };
 
+  // 通道按属性声明：记录里是对象 { flat: {} }，测试和调用方也可能给数组，两种都认。
+  const channelNames = (attribute) => (Array.isArray(attribute.channels) ? attribute.channels : Object.keys(attribute.channels || {}));
   const attributes = indexByName((context.attributes || []).map((a) => a.attribute_id));
   const tags = indexByName(context.tags || []);
-  const channels = indexByName((context.attributes || []).flatMap((a) => a.channels || []));
+  const channels = indexByName((context.attributes || []).flatMap(channelNames));
   const configKeys = indexByName(graph.nodes.filter((node) => node.op === 'LoadConfigFloat').map((node) => node.configKey));
   const lookup = ({ map }) => (name) => (map.has(name) ? map.get(name) : -1);
   const resolve = { attribute: lookup(attributes), tag: lookup(tags), channel: lookup(channels), configKey: lookup(configKeys) };
@@ -229,5 +236,43 @@ export function validateContractGraph(canvas, context = {}) {
   // 几个用途都没过：优先展示贴合这张图实际用到的输入节点的那组问题。
   const usesCalcOnly = graph.nodes.some((node) => ['LoadAttrBase', 'LoadChannelSum', 'LoadChannelProduct', 'LoadChannelInvProduct', 'LoadChannelMin', 'LoadChannelMax', 'LoadChannelCount'].includes(node.op));
   const preferred = failures.find((f) => (usesCalcOnly ? f.purpose === 'calc' : f.purpose !== 'calc')) || failures[0];
-  return { ok: false, usage, purpose: null, issues: [...annotate(view, issues), ...preferred.issues], attempts: failures };
+  return { ok: false, usage, purpose: null, issues: [...annotate(view, issues), ...preferred.issues], attempts: failures, id };
+}
+
+/**
+ * 画布格式的图拆出 { nodes, connections }；引擎格式（节点带 op，边叫 controlEdges / valueEdges）返回 null。
+ * 空画布（有 connections 数组、没有节点）也算画布：要按「没有输出节点」来报，而不是「图没有节点」。
+ */
+function canvasViewOf(record) {
+  let def = record.graph_definition ?? record;
+  if (typeof def === 'string') { try { def = JSON.parse(def); } catch { return null; } }
+  if (!def || !Array.isArray(def.nodes) || !Array.isArray(def.connections)) return null;
+  return def.nodes.length === 0 || def.nodes.some((node) => node.type && !node.op) ? { nodes: def.nodes, connections: def.connections } : null;
+}
+
+// ── 选图候选 ──────────────────────────────────────────────────────────────
+
+const CORE_USAGE_BY_KIND = Object.freeze({ Formula: 'attribute_calculation', Validation: 'validation' });
+
+/**
+ * 给选图下拉用：把 Core 标准图和合同数据图按「此刻能当什么用」分类。
+ * 返回 { calc: [], clamp: [], rule: [], magnitude: [] }，每项 { id, label, core, ok, issues }。
+ * 编不过的图也列出来（ok 为 false）：被引用的图坏了要让人看见，不能从下拉里悄悄消失。
+ */
+export function listGraphCandidates(dataGraphs, context = {}) {
+  const result = { calc: [], clamp: [], rule: [], magnitude: [] };
+  const push = (entry, purposes) => purposes.forEach((purpose) => result[purpose].push(entry));
+  for (const graph of Object.values(CORE_GRAPHS)) {
+    const usage = CORE_USAGE_BY_KIND[graph.kind];
+    const status = validateContractGraph({ ...graph, usage }, context);
+    push({ id: graph.id, label: graph.id, core: true, ok: status.ok, issues: status.issues }, status.ok ? [status.purpose] : GAS_GRAPH_USAGES[usage]);
+  }
+  for (const record of dataGraphs || []) {
+    const usage = contractUsageOf(record);
+    if (!usage) continue;
+    const id = record.graph_id ?? record.id;
+    const status = validateContractGraph(record, context);
+    push({ id, label: record.name && record.name !== id ? `${record.name} · ${id}` : id, core: false, ok: status.ok, issues: status.issues }, status.ok ? [status.purpose] : GAS_GRAPH_USAGES[usage]);
+  }
+  return result;
 }
