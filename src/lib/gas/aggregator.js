@@ -33,6 +33,8 @@ export const CONTRIBUTION_EMPTY = 0;
 export const CONTRIBUTION_CONST = 1;
 export const CONTRIBUTION_LIVE = 2;
 export const MAX_CONFIG_PARAMS = 3;
+/** 一个实体同一时间最多记录多少个标签的层数（C# TagCountContainer.CAPACITY）。 */
+export const TAG_COUNT_CAPACITY = 16;
 
 // 每条贡献占 4 个槽：[属性编号, 通道下标, 种类, 载荷]。常量贡献的载荷是值，Live 贡献的载荷是程序下标。
 const CONTRIBUTION_STRIDE = 4;
@@ -383,6 +385,14 @@ export function setTagCount(world, entityOrSlot, tagId, count) {
   if (!Number.isInteger(count) || count < 0 || count > 65535) fail('GAS.WORLD.ERR.TagCountOutOfRange', `标签计数必须是 [0, 65535] 的整数：${count}`, 'count', '检查计数');
   const views = entityViews(world, e);
   if (views.tags[tagId] === count) return;
+  // 与 C# TagCountContainer.CAPACITY 相同：一个实体同一时间最多记录 16 个标签的层数，加不上就失败关闭。
+  if (views.tags[tagId] === 0 && count > 0) {
+    let used = 0;
+    for (let i = 0; i < world.tagCount; i++) if (views.tags[i] > 0) used++;
+    if (used >= TAG_COUNT_CAPACITY) {
+      fail('GAS.WORLD.ERR.TagCountOverflow', `实体上带计数的标签已有 ${used} 个，加不上「${world.schema.tags.paths[tagId]}」。`, 'tag', `一个实体同一时间最多记录 ${TAG_COUNT_CAPACITY} 个标签的层数；检查是不是有标签该移除而没移除`);
+    }
+  }
   views.tags[tagId] = count;
   const consumers = world.schema.tags.consumers[tagId];
   for (let i = 0; i < consumers.length; i++) push(world, e, consumers[i]);
