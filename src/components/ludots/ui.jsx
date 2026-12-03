@@ -1,4 +1,3 @@
-import React from 'react';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
@@ -70,12 +69,15 @@ export function ListField({ label, value = [], onChange, hint, helpIndex }) {
   );
 }
 
-export function BoolField({ label, value, onChange, helpIndex }) {
+export function BoolField({ label, value, onChange, hint, helpIndex }) {
   return (
-    <label className="flex items-center gap-2 cursor-pointer">
-      <input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} className="accent-[#D97706]" />
-      {helpIndex && <span className="inline-flex h-4 min-w-4 items-center justify-center rounded bg-[#303845] px-1 text-[9px] text-[#dce2e8]">{helpIndex}</span>}
-      <span className="text-[11px] text-gray-300">{label}</span>
-    </label>
+    <div>
+      <label className="flex items-center gap-2 cursor-pointer">
+        <input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} className="accent-[#D97706]" />
+        {helpIndex && <span className="inline-flex h-4 min-w-4 items-center justify-center rounded bg-[#303845] px-1 text-[9px] text-[#dce2e8]">{helpIndex}</span>}
+        <span className="text-[11px] text-gray-300">{label}</span>
+      </label>
+      {hint && <p className="text-[10px] text-gray-600 mt-1">{hint}</p>}
+    </div>
   );
 }
