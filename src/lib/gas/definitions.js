@@ -176,6 +176,11 @@ export function compileDefinitions(definitions, graphs = {}, options = {}) {
   (options.magnitudeGraphIds || []).forEach((graphId, index) => {
     requireGraph(graphId, `magnitudeGraphs[${index}]`, 'magnitude');
   });
+  // 效果模板授予的标签、到期条件查的标签不出现在任何图里，也要进标签表，运行期才有编号可写。
+  (options.tags || []).forEach((tag, index) => {
+    if (typeof tag !== 'string' || !tag) problems.push(issue('error', `tags[${index}]`, '标签路径必须是非空字符串', '写成 Level.LevelUp 这样的路径'));
+    else tagNames.add(tag);
+  });
   if (problems.length) throw new ContractError('GAS.ATTRIBUTES.ERR.InvalidDefinitions', `属性定义表不合法，共 ${problems.length} 处问题。`, problems);
 
   // 三、编号与编译。
