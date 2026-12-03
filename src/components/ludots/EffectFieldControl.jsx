@@ -1,4 +1,3 @@
-import React from 'react';
 import { BoolField, ListField, NumberField, SelectField, TextField } from './ui';
 import GameplayTagSelect from './GameplayTagSelect';
 import JsonValueField from './JsonValueField';
@@ -6,7 +5,11 @@ import EffectGraphSelect from './EffectGraphSelect';
 import { getGlobalTableOptions } from './globalTableRefs';
 
 export default function EffectFieldControl({ field, value, onChange, refs }) {
-  if (field.type === 'bool') return <BoolField label={field.label} value={value === true} onChange={onChange} />;
+  if (field.type === 'bool') {
+    // omitFalse 的开关（引擎 =false must be omitted）：取消勾选时传 undefined，setEffectPath 会把键删掉。
+    const boolChange = field.omitFalse ? (next) => onChange(next ? true : undefined) : onChange;
+    return <BoolField label={field.label} value={value === true} hint={field.hint} onChange={boolChange} />;
+  }
   if (field.type === 'number') return <NumberField label={field.label} value={value} onChange={onChange} />;
   if (field.type === 'list') return <ListField label={field.label} value={value || []} onChange={onChange} />;
   if (field.type === 'tag') return <GameplayTagSelect label={field.label} value={value} tags={refs.tags} onChange={onChange} />;
