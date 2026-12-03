@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState, useEffect, useRef } from 'react';
+import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -88,16 +88,30 @@ function GraphCanvasInner({
   onSelectNode,
   onSelectConnection,
   onPaneContextMenu,
+  // { id, at }：外部点名要看某个节点（校验面板点一条问题）。at 每次都变，同一个节点连点两次也生效。
+  focusRequest,
   NodeComponent,
   variableNodeTypes = { read: 'blackboard_get', write: 'blackboard_set' },
   nodeFieldOptions = {},
 }) {
-  const { screenToFlowPosition } = useReactFlow();
+  const { screenToFlowPosition, setCenter } = useReactFlow();
   const [rfNodes, setRfNodes] = useState([]);
   const [rfEdges, setRfEdges] = useState([]);
   const containerRef = useRef(null);
   const [contextMenu, setContextMenu] = useState(null);
   const [pendingDrop, setPendingDrop] = useState(null);
+
+  // 外部点名某个节点：选中它，别的取消选中，并把视角挪过去。
+  useEffect(() => {
+    if (!focusRequest?.id) return;
+    let target = null;
+    setRfNodes(prev => prev.map(node => {
+      const hit = node.id === focusRequest.id;
+      if (hit) target = node;
+      return { ...node, selected: hit };
+    }));
+    if (target) setCenter(target.position.x + 110, target.position.y + 60, { zoom: Math.max(zoom, 0.8), duration: 250 });
+  }, [focusRequest]);
 
   const connectedInputPorts = useMemo(() => {
     const set = new Set();
