@@ -366,6 +366,14 @@ export function compileValueGraph(graph, options = {}) {
       for (const key of Object.keys(node)) {
         if (key !== 'id' && key !== 'op' && !(key in fields)) problems.push(problem(`${node.id}.${key}`, `节点 ${node.id} 有未知字段 ${key}`, '删掉它，节点只接受它的 op 声明的字段'));
       }
+      // 除数是常量 0 在编译期就拦下；除数来自运行期取值的，运行到那一步时失败关闭（float32.js）。
+      if (name === 'DivFloat') {
+        const divisor = producerOf.get(`${index}:b`);
+        const divisorNode = divisor === undefined ? undefined : nodes[divisor];
+        if (divisorNode && resolveOp(divisorNode) === 'ConstFloat' && divisorNode.floatValue === 0) {
+          problems.push(problem(`${node.id}.b`, 'DivFloat 的除数是常量 0', '给除数一个非 0 的值；除数可能为 0 时用 MaxFloat(除数, 最小值) 兜底'));
+        }
+      }
       if (problems.length) continue;
       regOf[index] = valueSpec.out === T_FLOAT ? floatCount++ : boolCount++;
     }
@@ -513,6 +521,18 @@ export function compileValueGraph(graph, options = {}) {
     }
   }
   if (problems.length) throw new ContractError('GAS.FORMULA.ERR.InvalidGraph', `公式图「${graphId}」不合法，共 ${problems.length} 处问题。`, problems);
+
+  // 纯数据流图的输出是「没有下游的节点」，必须恰好一个：多一个就等于画了不参与计算的东西，少一个就无从取值。
+  if (!hasControl) {
+    const consumerCount = new Array(nodes.length).fill(0);
+    for (const producer of producerOf.values()) consumerCount[producer] += 1;
+    const sinks = order.filter((index) => consumerCount[index] === 0);
+    if (sinks.length !== 1) {
+      throw new ContractError('GAS.FORMULA.ERR.OutputCount', `公式图「${graphId}」有 ${sinks.length} 个输出节点（没有下游的节点），必须恰好 1 个。`,
+        sinks.length === 0 ? [problem('valueEdges', '没有可以作为输出的节点', '补上产出结果的节点')]
+          : sinks.map((index) => problem(nodes[index].id, '多出来的输出节点', '只保留一个终点；中间结果都要接到下游节点')));
+    }
+  }
 
   // 纯数据流图末尾隐式返回最后一个值；图里已经自带返回节点时就不再追加。
   const lastIndex = order[order.length - 1];
