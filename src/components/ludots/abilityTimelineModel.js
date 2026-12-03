@@ -1,6 +1,8 @@
+// 引擎装载白名单的 9 种执行项（C# ExecItemKind）。GraphSignal / InputGate / TargetCollectionGate 引擎不认，
+// 带它们的技能装载失败，所以不在可选列表里；下面的样式表保留它们的配色，只为把存量旧记录画出来。
 export const TIMELINE_KINDS = [
-  'EffectClip','TagClip','TagClipTarget','EffectSignal','EventSignal','GraphSignal',
-  'TagSignal','TagSignalTarget','InputGate','EventGate','TargetCollectionGate','End',
+  'EffectClip','TagClip','TagClipTarget','EffectSignal','EventSignal',
+  'TagSignal','TagSignalTarget','EventGate','End',
 ];
 
 export const KIND_STYLE = {
