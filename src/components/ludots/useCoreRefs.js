@@ -19,6 +19,7 @@ export default function useCoreRefs() {
   const { data: triggers } = useQuery(q('triggerDefinitions', () => base44.entities.TriggerDefinition.list()));
   const { data: assets } = useQuery(q('assets', () => base44.entities.Asset.list()));
   const { data: actionGraphs } = useQuery(q('actionGraphs', () => base44.entities.ActionGraph.list()));
+  const { data: modifierDefinitions } = useQuery(q('modifierDefinitions', () => base44.entities.ModifierDefinition.list()));
 
-  return { attributes, tags, requirements, events, prototypes, entityQueries, constants, dataGraphs, effects, abilities, triggers, assets, actionGraphs };
+  return { attributes, tags, requirements, events, prototypes, entityQueries, constants, dataGraphs, effects, abilities, triggers, assets, actionGraphs, modifierDefinitions };
 }
