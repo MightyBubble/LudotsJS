@@ -1,27 +1,62 @@
 import { EFFECT_PRESET_TYPES } from './effectPresetTypes';
 import { EFFECT_PHASES, EFFECT_PRESETS } from './effectPresetDefinitions';
+import { modifierToContract, normalizeModifierRecord } from '@/lib/runtime/attributeRecordAdapter';
+import { validateContractModifier } from '@/lib/runtime/gasRuntimeExport';
+import { validateEffectTemplate } from '@/lib/gas/effectRuntime';
 
 const issue = (severity, field_path, message, fix) => ({ severity, field_path, message, fix });
 
 /** Effect 校验：严格对应 C# EffectTemplateConfig / EffectTemplateLoader。 */
 export function validateEffect(effect, refs = {}) {
   const out = [];
-  const attrIds = new Set((refs.attributes || []).map(a => a.attribute_id));
   const effectIds = new Set((refs.effects || []).map(e => e.effect_id));
   const graphIds = new Set((refs.actionGraphs || []).map(g => g.action_id));
   const preset = EFFECT_PRESETS[effect.presetType] || EFFECT_PRESETS.None;
   if (!effect.effect_id) out.push(issue('error', 'effect_id', '缺少 C# id', '填写唯一 ID'));
   if (!EFFECT_PRESET_TYPES.includes(effect.presetType)) out.push(issue('error', 'presetType', '不是 C# EffectPresetType', '选择有效枚举'));
   if (!preset.allowedLifetimes.includes(effect.lifetime)) out.push(issue('error', 'lifetime', '不符合 preset_types.json 的 allowedLifetimes', `选择 ${preset.allowedLifetimes.join(' / ')}`));
-  (preset.fields || []).forEach(field => { if (field === 'modifiers' ? !(effect.modifiers || []).length : effect[field] == null) out.push(issue('error', field, `${effect.presetType} 需要 ${field}`, '配置 Preset 必需字段')); });
+  const isList = (field) => field === 'writes' || field === 'modifier_refs';
+  (preset.fields || []).forEach(field => { if (isList(field) ? !(effect[field] || []).length : effect[field] == null) out.push(issue('error', field, `${effect.presetType} 需要 ${field}`, '配置 Preset 必需字段')); });
+  (preset.anyOf || []).forEach(group => { if (!group.some(field => (effect[field] || []).length)) out.push(issue('error', group[0], `${effect.presetType} 至少要配 ${group.join(' 或 ')} 中的一样`, '加一条持续通道贡献，或一条属性写入')); });
   if (effect.participatesInResponse === undefined) out.push(issue('error', 'participatesInResponse', '必须明确是否参与响应', '设置 true 或 false'));
   if ((effect.tags || []).length > 1) out.push(issue('error', 'tags', 'C# Loader 最多允许一个顶层 tag', '只保留一个 tag'));
-  if (effect.lifetime === 'After' && (!Number.isInteger(effect.duration?.durationTicks) || effect.duration.durationTicks < 1)) out.push(issue('error', 'duration.durationTicks', 'After 需要正整数 durationTicks', '填写 tick 数'));
-  if (effect.expireCondition && (!effect.expireCondition.kind || !effect.expireCondition.tag || !effect.expireCondition.sense)) out.push(issue('error', 'expireCondition', '到期条件不完整', '补全 kind、tag、sense'));
-  if (effect.stack && (!Number.isInteger(effect.stack.limit) || effect.stack.limit < 1)) out.push(issue('error', 'stack.limit', '叠加上限必须为正整数', '填写 limit'));
-  (effect.modifiers || []).forEach((m, i) => {
-    if (!attrIds.has(m.attribute)) out.push(issue('error', `modifiers[${i}].attribute`, '属性引用无效', '选择现有 Attribute'));
-    if (!['Add', 'Multiply', 'Override'].includes(m.op)) out.push(issue('error', `modifiers[${i}].op`, '修改操作无效', '选择 C# 支持的操作'));
+  // duration、stack、grantedTags、expireCondition、configParams 的结构规则和运行时同一份（对齐 C# EffectTemplateLoader）。
+  out.push(...validateEffectTemplate(
+    { lifetime: effect.lifetime, duration: effect.duration, stack: effect.stack, grantedTags: effect.grantedTags, expireCondition: effect.expireCondition, configParams: effect.configParams },
+    { requireId: false },
+  ));
+  if (effect.modifiers?.length) out.push(issue('error', 'modifiers', 'modifiers[] 是旧写法（Add / Multiply / Override），引擎新合同不认', '即时的改动写进 writes[]；持续的通道贡献用 modifier_refs 引用修饰器定义'));
+
+  // 属性写入 writes[] 和持续通道贡献 modifier_refs：规则和导出器共用同一份。
+  const definitions = Object.fromEntries((refs.attributes || []).filter(a => a.attribute_id).map(a => [a.attribute_id, { mode: a.mode, channels: a.channels || {} }]));
+  const durable = effect.lifetime !== 'Instant';
+  const configParams = effect.configParams || {};
+  const magnitudeGraphIds = new Set((refs.dataGraphs || []).filter(graph => graph.usage === 'curve').map(graph => graph.graph_id));
+  const WRITE_OPS = ['AddCurrent', 'SetCurrent', 'AddBase', 'SetBase'];
+  (effect.writes || []).forEach((write, i) => {
+    const path = `writes[${i}]`;
+    const def = definitions[write.attribute];
+    if (!def) { out.push(issue('error', `${path}.attribute`, '属性引用无效', '选择现有 Attribute')); return; }
+    if (!WRITE_OPS.includes(write.op)) { out.push(issue('error', `${path}.op`, '写入操作无效', 'AddCurrent / SetCurrent / AddBase / SetBase 之一')); return; }
+    const writesCurrent = write.op.endsWith('Current');
+    if (writesCurrent && def.mode !== 'Direct') out.push(issue('error', `${path}.op`, `${write.op} 只能用于 Direct 属性，${write.attribute} 是 ${def.mode || '未声明模式'}`, '改用 AddBase / SetBase'));
+    if (!writesCurrent && def.mode !== 'Computed') out.push(issue('error', `${path}.op`, `${write.op} 只能用于 Computed 属性，${write.attribute} 是 ${def.mode || '未声明模式'}`, '改用 AddCurrent / SetCurrent'));
+    const source = write.source || {};
+    const given = ['const', 'configKey', 'graph'].filter(key => key in source);
+    if (given.length !== 1) out.push(issue('error', `${path}.source`, 'source 必须恰好是 const、configKey、graph 之一', '只保留一种来源'));
+    else if (given[0] === 'const' && !(typeof source.const === 'number' && Number.isFinite(source.const))) out.push(issue('error', `${path}.source.const`, 'const 必须是有限数值', '填一个数'));
+    else if (given[0] === 'configKey' && !(typeof source.configKey === 'string' && source.configKey in configParams)) out.push(issue('error', `${path}.source.configKey`, `效果没有声明配置参数「${source.configKey}」`, '在效果的 configParams 里声明这个键'));
+    else if (given[0] === 'graph' && !magnitudeGraphIds.has(source.graph)) out.push(issue('error', `${path}.source.graph`, `找不到幅度图「${source.graph}」`, '选一张用途为「曲线 / 幅度」的数据图'));
+  });
+  const modifierByName = new Map((refs.modifierDefinitions || []).map(record => [record.modifier_name, record]));
+  (effect.modifier_refs || []).forEach((name, i) => {
+    const path = `modifier_refs[${i}]`;
+    const record = modifierByName.get(name);
+    if (!record) { out.push(issue('error', path, `找不到修饰器「${name}」`, '先在修饰器定义里建好，名字要完全一致')); return; }
+    if (record.is_active === false) out.push(issue('error', path, `修饰器「${name}」已停用`, '启用它，或者移除这条引用'));
+    const converted = modifierToContract(normalizeModifierRecord(record), i, 'modifier_refs');
+    if (converted.error) { out.push({ ...converted.error, field_path: `${path}.${converted.error.field_path.split('.').pop()}` }); return; }
+    validateContractModifier(converted.modifier, `modifiers[${i}]`, { definitions, durable, configParams }, out);
   });
   ['impactEffect', 'hitEffect', 'presentationEffect'].forEach(key => { const id = effect.projectile?.[key]; if (id && !effectIds.has(id)) out.push(issue('error', `projectile.${key}`, 'Effect 引用无效', '选择现有 Effect')); });
   if (effect.targetDispatch?.payloadEffect && !effectIds.has(effect.targetDispatch.payloadEffect)) out.push(issue('error', 'targetDispatch.payloadEffect', 'Effect 引用无效', '选择现有 Effect'));
@@ -35,7 +70,11 @@ export function validateEffect(effect, refs = {}) {
     if (!['Graph', 'Event', 'Both'].includes(listener.action)) out.push(issue('error', `phaseListeners[${i}].action`, '监听动作无效', '选择 Graph / Event / Both'));
     if (['Graph', 'Both'].includes(listener.action) && (!listener.graphProgram || !graphIds.has(listener.graphProgram))) out.push(issue('error', `phaseListeners[${i}].graphProgram`, '需要有效 ActionGraph', '选择图程序'));
   });
-  (effect.grantedTags || []).forEach((g, i) => { if (!g.tag || !g.formula) out.push(issue('error', `grantedTags[${i}]`, '授予标签需要 tag 与 formula', '补全字段')); });
+  // 配置参数：类型决定 value 的形状。EffectTemplate 必须指向存在的效果模板（C# 查不到模板 id 就装载失败）。
+  Object.entries(effect.configParams || {}).forEach(([key, param]) => {
+    if (!param || typeof param !== 'object') return;
+    if (param.type === 'EffectTemplate' && (typeof param.value !== 'string' || !effectIds.has(param.value))) out.push(issue('error', `configParams.${key}.value`, `引用了不存在的效果模板「${param.value}」`, '选择现有的 Effect'));
+  });
   const cp = effect.configParams || {};
   if (effect.presetType === 'ApplyForce2D' && (!cp['_ep.forceXTargetAttrId'] || !cp['_ep.forceYTargetAttrId'])) out.push(issue('error', 'configParams', 'ApplyForce2D 缺少两个目标 Attribute 参数', '配置 ForceParams'));
   if (effect.presetType === 'Exchange' && !cp['_ep.exchangeOperationId']) out.push(issue('error', 'configParams._ep.exchangeOperationId', 'Exchange 缺少 operation', '配置保留参数'));
