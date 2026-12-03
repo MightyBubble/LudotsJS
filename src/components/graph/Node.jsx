@@ -1,4 +1,3 @@
-import React from 'react';
 import { X } from 'lucide-react';
 import NodePort from './NodePort';
 import BlackboardVarNode from './BlackboardVarNode';
@@ -68,6 +67,7 @@ const nodeLabels = {
   blackboard_get: 'Get',
   blackboard_set: 'Set',
   output_number: '输出-数值',
+  output_boolean: '输出-布尔',
   output_vector2: '输出-二维向量',
   output_vector3: '输出-三维向量',
   output_vector4: '输出-四维向量',
@@ -142,6 +142,31 @@ export default function Node({
     );
   };
 
+  const renderBoolInputWithPort = (portId, placeholder) => {
+    const isConnected = isPortConnected(portId);
+    const inputPort = node.inputs?.find(i => i.id === portId);
+    if (!inputPort) return null;
+
+    return (
+      <label className="flex items-center gap-2 mb-1.5">
+        <NodePort
+          nodeId={node.id}
+          port={inputPort}
+          type="input"
+          connected={isConnected}
+        />
+        <input
+          type="checkbox"
+          checked={Boolean(node.data[portId])}
+          onChange={(e) => onUpdateData(node.id, { [portId]: e.target.checked })}
+          disabled={isConnected}
+          className="nodrag h-3.5 w-3.5 accent-primary"
+        />
+        <span className="text-[11px] text-gray-500">{placeholder}</span>
+      </label>
+    );
+  };
+
   const renderInlineInputs = () => {
     if (!node.data) {
       node.data = {};
@@ -158,6 +183,19 @@ export default function Node({
               type="input"
               connected={isPortConnected(input.id)}
             />
+          ))}
+        </div>
+      );
+    }
+
+    // 合同算子：每个输入端口都能连线，也能直接在节点上填。没连线也没填的端口，导出时按 0 / false 补常量。
+    if (nodeConfig?.gasContract) {
+      return (
+        <div className="space-y-0">
+          {(node.inputs || []).map(input => (
+            input.type === 'boolean'
+              ? renderBoolInputWithPort(input.id, input.label)
+              : renderInputWithPort(input.id, input.label, node.data[input.id] ?? '')
           ))}
         </div>
       );
@@ -318,7 +356,13 @@ export default function Node({
           </div>
         )}
         <div className="nodrag">
-          <RuntimeNodeFields fields={nodeConfig?.configFields} data={node.data || {}} onChange={data => onUpdateData(node.id, data)} locale={locale} optionSets={nodeFieldOptions} />
+        {nodeConfig?.gasContract && (
+          <div className="mb-2 border-b border-[#2A2E37] pb-2">
+            <div className="font-mono text-[9px] text-[#D97706]/90">{node.type}</div>
+            {nodeConfig.description && <div className="mt-0.5 text-[9px] leading-4 text-gray-400">{nodeConfig.description}</div>}
+          </div>
+        )}
+        <RuntimeNodeFields fields={nodeConfig?.configFields} data={node.data || {}} onChange={data => onUpdateData(node.id, data)} locale={locale} optionSets={nodeFieldOptions} />
           {renderInlineInputs()}
         </div>
 
