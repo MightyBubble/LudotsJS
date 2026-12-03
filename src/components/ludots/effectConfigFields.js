@@ -23,7 +23,6 @@ export const EFFECT_OBJECTS = {
   progression: { title: '成长完成 progression', fields: [text('id'), text('scope'), number('level'), number('delta')] },
 };
 
-export const MODIFIER_FIELDS = [{ key: 'attribute', label: 'attribute', type: 'attribute' }, select('op', 'op', ['Add', 'Multiply', 'Override']), number('value')];
-export const GRANTED_TAG_FIELDS = [tag('tag'), text('formula'), number('amount'), number('base'), { key: 'graphProgram', label: 'graphProgram', type: 'graph' }];
+export const GRANTED_TAG_FIELDS = [tag('tag'), select('formula', 'formula', ['Fixed', 'Linear', 'LinearPlusBase', 'GraphProgram']), number('amount'), number('base'), { key: 'graphProgram', label: 'graphProgram', type: 'graph' }];
 export const PHASE_LISTENER_BASE_FIELDS = [tag('listenTag'), effect('listenEffectId'), select('phase', 'phase', ['OnPropose', 'OnCalculate', 'OnResolve', 'OnHit', 'OnApply', 'OnPeriod', 'OnExpire', 'OnRemove']), select('scope', 'scope', ['Source', 'Target']), select('action', 'action', ['Graph', 'Event', 'Both']), number('priority')];
 export const CONFIG_PARAM_FIELDS = [select('type', 'type', ['Float', 'Int', 'EffectTemplate', 'Attribute', 'ExchangeOperation', 'EntityTemplate', 'LifecycleAttributeValueSource']), { key: 'value', label: 'value (JSON)', type: 'json' }];
