@@ -1,15 +1,15 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { X } from 'lucide-react';
 import { getAvailableNodes, getCategories } from './nodeConfigs';
 import { useI18n } from '@/i18n/I18nProvider';
 
-export default function UnifiedNodeLibrary({ graphType = 'data', onAddNode, onClose }) {
+export default function UnifiedNodeLibrary({ graphType = 'data', usage, onAddNode, onClose }) {
   const [activeTab, setActiveTab] = useState(
     graphType === 'query' ? 'query' : graphType === 'function' ? 'function' : 'compute'
   );
   const { locale } = useI18n();
-  const availableNodes = getAvailableNodes(graphType).map(node => ({ ...node, localized: node.getLocalizedText?.(locale) }));
-  const categories = getCategories(graphType);
+  const availableNodes = getAvailableNodes(graphType, usage).map(node => ({ ...node, localized: node.getLocalizedText?.(locale) }));
+  const categories = getCategories(graphType, usage);
   
   // 区分不同类型的节点
   const queryNodes = availableNodes.filter(n => 
@@ -97,6 +97,7 @@ export default function UnifiedNodeLibrary({ graphType = 'data', onAddNode, onCl
                     <Icon className="w-3.5 h-3.5 text-gray-400" />
                     <span className="min-w-0">
                       <span className="block text-[11px] text-[#e5e5e5]">{nodeType.localized?.label || nodeType.label}</span>
+                      {nodeType.gasContract && <span className="block truncate font-mono text-[9px] text-gray-500">{nodeType.type}</span>}
                       {nodeType.localized && <span className="block truncate text-[9px] text-gray-500">{nodeType.localized.secondary} · {nodeType.localized.description}</span>}
                     </span>
                   </div>
