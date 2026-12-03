@@ -171,6 +171,16 @@ test('形状错误被拒绝', () => {
   assert.match(failures({ A: { mode: 'Direct', events: { onChange: 'E.X', rules: { R: { conditionGraph: 'Graph.Missing', eventTag: 'E.Y' } } } } }), /找不到图「Graph.Missing」/);
 });
 
+test('元数据字段：合法值放行，类型错误被拒绝', () => {
+  const schema = compileDefinitions({ A: { name: '攻击力', description: '物理攻击', defaultBaseValue: 100, mode: 'Direct' } }, graphs);
+  assert.equal(schema.names[0], 'A');
+  assert.match(failures({ A: { mode: 'Direct', name: '   ' } }), /attributes\.A\.name: name 必须是非空字符串/);
+  assert.match(failures({ A: { mode: 'Direct', name: 42 } }), /name 必须是非空字符串/);
+  assert.match(failures({ A: { mode: 'Direct', description: 7 } }), /description 必须是字符串/);
+  assert.match(failures({ A: { mode: 'Direct', defaultBaseValue: '100' } }), /defaultBaseValue 必须是有限数值/);
+  assert.match(failures({ A: { mode: 'Direct', defaultBaseValue: Number.NaN } }), /defaultBaseValue 必须是有限数值/);
+});
+
 test('公式读了未声明的通道，问题路径指向具体节点', () => {
   const message = failures({ A: { mode: 'Computed', calcGraph: 'Graph.Formula.StandardStat' } });
   assert.match(message, /attributes\.A\.calcGraph → flat\.channel: 无法解析 channel/);
