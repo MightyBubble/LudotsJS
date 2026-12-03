@@ -8,11 +8,12 @@ const graph = (id) => ({ type: 'graph', id });
 export const EFFECT_PRESETS = {
   None: { components: [], fields: [], allowedLifetimes: ['Instant', 'After', 'Infinite'], handlers: {} },
   ApplyForce2D: { components: ['ForceParams'], fields: [], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('ApplyForce') } },
-  InstantDamage: { components: ['ModifierParams'], fields: ['modifiers'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('ApplyModifiers') } },
-  Heal: { components: ['ModifierParams'], fields: ['modifiers'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('ApplyModifiers') } },
-  Buff: { components: ['ModifierParams', 'DurationParams'], fields: ['modifiers', 'duration'], allowedLifetimes: ['After', 'Infinite'], handlers: { OnApply: builtin('ApplyModifiers') } },
-  DoT: { components: ['ModifierParams', 'DurationParams'], fields: ['modifiers', 'duration'], allowedLifetimes: ['After'], handlers: { OnApply: builtin('ApplyModifiers'), OnPeriod: builtin('ApplyModifiers') } },
-  HoT: { components: ['ModifierParams', 'DurationParams'], fields: ['modifiers', 'duration'], allowedLifetimes: ['After'], handlers: { OnApply: builtin('ApplyModifiers'), OnPeriod: builtin('ApplyModifiers') } },
+  InstantDamage: { components: ['WritesParams'], fields: ['writes'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('ApplyModifiers') } },
+  Heal: { components: ['WritesParams'], fields: ['writes'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('ApplyModifiers') } },
+  // 增益至少要有一样实质内容：持续的通道贡献（modifier_refs）或提交时的写入（writes）。
+  Buff: { components: ['ModifierParams', 'WritesParams', 'DurationParams'], fields: ['duration'], anyOf: [['modifier_refs', 'writes']], optionalFields: ['writes'], allowedLifetimes: ['After', 'Infinite'], handlers: { OnApply: builtin('ApplyModifiers') } },
+  DoT: { components: ['WritesParams', 'DurationParams'], fields: ['writes', 'duration'], allowedLifetimes: ['After'], handlers: { OnApply: builtin('ApplyModifiers'), OnPeriod: builtin('ApplyModifiers') } },
+  HoT: { components: ['WritesParams', 'DurationParams'], fields: ['writes', 'duration'], allowedLifetimes: ['After'], handlers: { OnApply: builtin('ApplyModifiers'), OnPeriod: builtin('ApplyModifiers') } },
   Search: { components: ['TargetQueryParams', 'TargetDispatchParams'], fields: ['targetQuery', 'targetDispatch'], optionalFields: ['targetFilter'], allowedLifetimes: ['Instant'], handlers: { OnResolve: builtin('SpatialQuery'), OnApply: builtin('DispatchPayload') } },
   PeriodicSearch: { components: ['TargetQueryParams', 'TargetDispatchParams', 'DurationParams'], fields: ['targetQuery', 'targetDispatch', 'duration'], optionalFields: ['targetFilter'], allowedLifetimes: ['After'], handlers: { OnPeriod: builtin('ReResolveAndDispatch') } },
   LaunchProjectile: { components: ['ProjectileParams'], fields: ['projectile'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('CreateProjectile') } },
@@ -43,7 +44,7 @@ export function getEffectPresetOptions(constants = []) {
   return values.map(value => ({ value, label: value }));
 }
 
-const MANAGED_FIELDS = ['modifiers', 'duration', 'targetQuery', 'targetFilter', 'targetDispatch', 'projectile', 'unitCreation', 'displacement', 'relation', 'revealArea', 'submitOrderFromBlackboard', 'progression'];
+const MANAGED_FIELDS = ['writes', 'modifier_refs', 'duration', 'targetQuery', 'targetFilter', 'targetDispatch', 'projectile', 'unitCreation', 'displacement', 'relation', 'revealArea', 'submitOrderFromBlackboard', 'progression'];
 
 export function presetPatch(draft, presetType, constants = []) {
   const def = getEffectPresetDefinition(presetType, constants);
@@ -57,8 +58,9 @@ export function presetPatch(draft, presetType, constants = []) {
   const keepReserved = new Set(reservedByPreset[presetType] || []);
   const configParams = Object.fromEntries(Object.entries(draft.configParams || {}).filter(([key]) => !allReserved.has(key) || keepReserved.has(key)));
   const patch = { presetType, configParams, lifetime: def.allowedLifetimes.includes(draft.lifetime) ? draft.lifetime : def.allowedLifetimes[0] };
-  MANAGED_FIELDS.forEach(key => { if (!allowed.has(key)) patch[key] = key === 'modifiers' ? [] : null; });
-  (def.fields || []).forEach(key => { if (draft[key] == null) patch[key] = key === 'modifiers' ? [] : {}; });
+  const isList = (key) => key === 'writes' || key === 'modifier_refs';
+  MANAGED_FIELDS.forEach(key => { if (!allowed.has(key)) patch[key] = isList(key) ? [] : null; });
+  (def.fields || []).forEach(key => { if (draft[key] == null) patch[key] = isList(key) ? [] : {}; });
   if (patch.lifetime === 'Instant') Object.assign(patch, { expireCondition: null, stack: null, phaseListeners: [] });
   return patch;
 }
