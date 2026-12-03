@@ -3,311 +3,228 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search, Plus, Trash2, GitBranch, Save } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Save, Trash2, CheckCircle2, AlertTriangle, ExternalLink } from "lucide-react";
+import { Link } from "react-router-dom";
 import RecordWorkspace from "@/components/ludots/RecordWorkspace";
-import { Section } from "@/components/ludots/ui";
-import { CORE_GRAPHS } from "@/lib/runtime/coreGraphs";
-import { normalizeAttributeRecord, normalizeModifierRecord } from "@/lib/runtime/attributeRecordAdapter";
+import { Section, Field, SelectField, NumberField, TextField, BoolField } from "@/components/ludots/ui";
+import GraphPicker from "@/components/ludots/GraphPicker";
+import useGraphCandidates from "@/components/ludots/useGraphCandidates";
+import { normalizeAttributeRecord, normalizeModifierRecord, modifierToContract } from "@/lib/runtime/attributeRecordAdapter";
+import { validateContractModifier } from "@/lib/runtime/gasRuntimeExport";
 
+const SOURCE_KINDS = [
+  { value: "const", label: "常量 const" },
+  { value: "configKey", label: "效果配置参数 configKey" },
+  { value: "graph", label: "幅度图 graph" },
+];
+
+/** 草稿里只留合同要的字段；没选的来源不留残值。 */
+const draftToRecord = (draft) => ({
+  modifier_name: draft.modifier_name,
+  description: draft.description ?? "",
+  target_attribute_id: draft.target_attribute_id,
+  channel: draft.channel,
+  eval_mode: draft.eval_mode,
+  source_kind: draft.source_kind,
+  ...(draft.source_kind === "const" ? { const_value: Number.isFinite(draft.const_value) ? draft.const_value : 0 } : {}),
+  ...(draft.source_kind === "configKey" ? { config_key: draft.config_key } : {}),
+  ...(draft.source_kind === "graph" ? { magnitude_graph_id: draft.magnitude_graph_id } : {}),
+  is_active: draft.is_active !== false,
+});
+
+/**
+ * 修饰器定义：往某 Computed 属性的某通道持续投一个幅度。效果用 modifier_refs 按名字引用，导出时内联进 effects.json 的 modifiers[]。
+ * 这里的校验和导出器共用同一份规则；名字全局唯一，创建后不可改。
+ */
 export default function ModifierDefinitionEditorPage() {
-  const [searchQuery, setSearchQuery] = useState("");
+  const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState(null);
   const [draft, setDraft] = useState(null);
+  const [creating, setCreating] = useState(null);
 
-  const queryClient = useQueryClient();
-
-  const { data: modifiers = [] } = useQuery({
-    queryKey: ["modifierDefinitions"],
-    queryFn: () => base44.entities.ModifierDefinition.list(),
-    initialData: [],
-  });
-
-  const { data: attributes = [] } = useQuery({
-    queryKey: ["attributes"],
-    queryFn: () => base44.entities.Attribute.list(),
-    initialData: [],
-  });
-
-  const { data: dataGraphs = [] } = useQuery({
-    queryKey: ["dataGraphs"],
-    queryFn: () => base44.entities.DataGraph.list(),
-    initialData: [],
-  });
+  const invalidate = () => { ["modifierDefinitions"].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] })); };
+  const { data: modifiers = [] } = useQuery({ queryKey: ["modifierDefinitions"], queryFn: () => base44.entities.ModifierDefinition.list(), initialData: [] });
+  const { data: attributes = [] } = useQuery({ queryKey: ["attributes"], queryFn: () => base44.entities.Attribute.list(), initialData: [] });
+  const { data: dataGraphs = [] } = useQuery({ queryKey: ["dataGraphs"], queryFn: () => base44.entities.DataGraph.list(), initialData: [] });
+  const { data: gameplayTags = [] } = useQuery({ queryKey: ["gameplayTags"], queryFn: () => base44.entities.GameplayTag.list(), initialData: [] });
+  const { data: effects = [] } = useQuery({ queryKey: ["effects"], queryFn: () => base44.entities.Effect.list(), initialData: [] });
 
   const computedAttributes = useMemo(
     () => attributes.map(normalizeAttributeRecord).filter((a) => a.mode === "Computed" && a.attribute_id),
-    [attributes]
+    [attributes],
   );
+  const definitions = useMemo(() => Object.fromEntries(attributes.map((a) => [a.attribute_id, { mode: a.mode, channels: a.channels || {} }])), [attributes]);
+  const graphCandidates = useGraphCandidates({ attributes, dataGraphs, tags: gameplayTags });
 
-  const targetAttr = useMemo(
-    () => computedAttributes.find((a) => a.attribute_id === draft?.target_attribute_id) || null,
-    [computedAttributes, draft?.target_attribute_id]
-  );
-
-  const targetChannels = useMemo(
-    () => (targetAttr ? Object.keys(targetAttr.channels || {}) : ["flat", "pct_add", "mul"]),
-    [targetAttr]
-  );
-
-  const allGraphIds = useMemo(() => {
-    const ids = new Set(Object.keys(CORE_GRAPHS));
-    for (const g of dataGraphs) {
-      if (g.graph_id) ids.add(g.graph_id);
-      else if (g.id) ids.add(g.id);
-    }
-    return [...ids];
-  }, [dataGraphs]);
-
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return modifiers;
-    return modifiers.filter(
-      (m) =>
-        (m.modifier_name || "").toLowerCase().includes(q) ||
-        (m.target_attribute_id || "").toLowerCase().includes(q)
-    );
-  }, [modifiers, searchQuery]);
-
-  const selectRecord = (rec) => {
-    setSelectedId(rec.id);
-    setDraft(normalizeModifierRecord(rec));
-  };
+  const selectRecord = (record) => { setSelectedId(record.id); setDraft(normalizeModifierRecord(record)); };
+  const patch = (change) => setDraft((prev) => ({ ...prev, ...change }));
 
   const createMutation = useMutation({
-    mutationFn: (payload) => base44.entities.ModifierDefinition.create(payload),
-    onSuccess: (created) => {
-      queryClient.invalidateQueries({ queryKey: ["modifierDefinitions"] });
-      selectRecord(created);
-    },
+    mutationFn: (record) => base44.entities.ModifierDefinition.create(record),
+    onSuccess: (created) => { invalidate(); setCreating(null); selectRecord(created); },
   });
-
   const updateMutation = useMutation({
-    mutationFn: ({ id, payload }) => base44.entities.ModifierDefinition.update(id, payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["modifierDefinitions"] });
-    },
+    mutationFn: () => base44.entities.ModifierDefinition.update(selectedId, draftToRecord(draft)),
+    onSuccess: () => invalidate(),
   });
-
   const deleteMutation = useMutation({
     mutationFn: (id) => base44.entities.ModifierDefinition.delete(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["modifierDefinitions"] });
-      setSelectedId(null);
-      setDraft(null);
-    },
+    onSuccess: () => { invalidate(); setSelectedId(null); setDraft(null); },
   });
 
+  // 实时校验：名字唯一 + 这条定义能作为合同里的一个 modifiers[] 项通过校验 + 幅度图可用。
+  const validation = useMemo(() => {
+    if (!draft) return { ok: false, issues: [] };
+    const issues = [];
+    if (!draft.modifier_name.trim()) issues.push({ severity: "error", field_path: "modifier_name", message: "修饰器名不能为空", fix: "填一个全局唯一的名字" });
+    else if (modifiers.some((m) => m.id !== selectedId && m.modifier_name === draft.modifier_name)) issues.push({ severity: "error", field_path: "modifier_name", message: `修饰器名字重复：${draft.modifier_name}`, fix: "名字是 Effect.modifier_refs 引用的键，全局唯一" });
+    const converted = modifierToContract(draft, 0, "modifier");
+    if (converted.error) issues.push(converted.error);
+    else {
+      validateContractModifier(converted.modifier, "modifier", { definitions, durable: true }, issues);
+      if (draft.source_kind === "graph" && draft.magnitude_graph_id && !(graphCandidates.magnitude || []).some((entry) => entry.id === draft.magnitude_graph_id && entry.ok)) {
+        issues.push({ severity: "error", field_path: "magnitude_graph_id", message: `幅度图「${draft.magnitude_graph_id}」不存在，或此刻编不过`, fix: "选一张用途为「曲线 / 幅度」且校验通过的数据图" });
+      }
+    }
+    return { ok: issues.every((item) => item.severity !== "error"), issues, contract: converted.modifier };
+  }, [draft, modifiers, selectedId, definitions, graphCandidates]);
+
+  const target = computedAttributes.find((a) => a.attribute_id === draft?.target_attribute_id);
+  const targetChannels = target ? Object.keys(target.channels) : [];
+  const referencingEffects = useMemo(() => (draft ? effects.filter((effect) => (effect.modifier_refs || []).includes(draft.modifier_name)) : []), [effects, draft?.modifier_name]);
+
   const handleCreate = () => {
-    const firstAttr = computedAttributes[0];
-    const firstChannel = firstAttr ? Object.keys(firstAttr.channels || {})[0] || "flat" : "flat";
-    createMutation.mutate({
-      modifier_name: `新修饰器 ${modifiers.length + 1}`,
-      description: "",
-      target_attribute_id: firstAttr?.attribute_id || "",
-      channel: firstChannel,
-      eval_mode: "Snapshot",
-      source_kind: "const",
-      const_value: 10,
-      config_key: "",
-      magnitude_graph_id: "",
-      stack_count: 1,
-      config_params: [],
-      is_active: true,
-    });
+    const name = creating.modifier_name.trim();
+    if (!name) { alert("修饰器名不能为空"); return; }
+    if (modifiers.some((m) => m.modifier_name === name)) { alert(`已经有一个叫「${name}」的修饰器，换一个名字`); return; }
+    const first = computedAttributes[0];
+    createMutation.mutate(draftToRecord({ ...creating, modifier_name: name, description: "", target_attribute_id: first?.attribute_id ?? "", channel: first ? Object.keys(first.channels)[0] ?? "" : "", eval_mode: "Snapshot", source_kind: "const", const_value: 10, is_active: true }));
+  };
+  const handleDelete = () => {
+    if (!draft) return;
+    const warning = referencingEffects.length ? `\n\n它还被这些效果引用：${referencingEffects.map((effect) => effect.effect_id).join("、")}。删掉后那些效果会编译失败。` : "";
+    if (window.confirm(`确定删除修饰器「${draft.modifier_name}」吗？${warning}`)) deleteMutation.mutate(selectedId);
   };
 
-  const handleSave = () => {
-    if (!draft || !selectedId) return;
-    const { id: _ignore, ...payload } = draft;
-    updateMutation.mutate({ id: selectedId, payload });
-  };
-
+  const chipClass = `inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] ${validation.ok ? "border-emerald-500/40 text-emerald-400" : "border-red-500/40 text-red-400"}`;
   return (
     <RecordWorkspace
-      title="修饰器定义（GAS Modifiers）"
-      subtitle="对齐 GAS/effects.json modifiers[]：目标 Computed 属性、通道、Snapshot/Live 与幅度来源"
-      icon={GitBranch}
-      actions={
-        <Button size="sm" onClick={handleCreate} disabled={createMutation.isPending}>
-          <Plus className="w-4 h-4 mr-1" /> 新建修饰器
-        </Button>
-      }
-      sidebar={
-        <div className="space-y-3">
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-2.5 top-2.5 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索修饰器或目标属性..."
-              className="pl-8"
-            />
-          </div>
-          <div className="space-y-1">
-            {filtered.map((m) => {
-              const norm = normalizeModifierRecord(m);
-              const active = m.id === selectedId;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => selectRecord(m)}
-                  className={`w-full text-left px-3 py-2 rounded-md border text-sm transition ${
-                    active ? "bg-primary/10 border-primary" : "border-transparent hover:bg-muted"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium truncate">{norm.modifier_name}</span>
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-muted font-mono">{norm.eval_mode}</span>
-                  </div>
-                  <div className="text-xs text-muted-foreground font-mono truncate">
-                    {norm.target_attribute_id || "未指定"}.{norm.channel}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      }
+      entityName="ModifierDefinition"
+      records={modifiers}
+      columns={[
+        { key: "modifier_name", label: "modifier_name", width: 240 },
+        { key: "target_attribute_id", label: "目标属性", width: 180 },
+        { key: "channel", label: "通道", width: 120 },
+        { key: "eval_mode", label: "求值时机", width: 110 },
+        { key: "source_kind", label: "来源", width: 120 },
+        { key: "is_active", label: "启用", width: 80 },
+      ]}
+      toItem={(record) => ({ id: record.id, name: record.modifier_name || "（未命名）", subtitle: `${record.target_attribute_id || "?"}.${record.channel || "?"} · ${record.eval_mode || "?"}${record.is_active === false ? " · 已停用" : ""}` })}
+      selectedId={selectedId}
+      onSelect={selectRecord}
+      onCreate={() => setCreating({ modifier_name: "" })}
+      onDelete={(record) => { if (window.confirm(`确定删除修饰器「${record.modifier_name}」吗？`)) deleteMutation.mutate(record.id); }}
+      headerRight={(
+        <>
+          {draft && <span className={chipClass} title={validation.issues.map((item) => `${item.field_path}：${item.message}`).join("\n")}>
+            {validation.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
+            {validation.ok ? "定义有效" : `${validation.issues.filter((item) => item.severity === "error").length} 个问题`}
+          </span>}
+          <Button size="sm" onClick={() => updateMutation.mutate()} disabled={!draft || !validation.ok || updateMutation.isPending}><Save className="w-4 h-4 mr-1" /> 保存</Button>
+          <Button size="sm" variant="destructive" onClick={handleDelete} disabled={!draft || deleteMutation.isPending}><Trash2 className="w-4 h-4 mr-1" /> 删除</Button>
+        </>
+      )}
     >
-      {!draft ? (
-        <div className="text-sm text-muted-foreground py-12 text-center">
-          从左侧选择一个修饰器，或点击右上角「新建修饰器」。
-        </div>
-      ) : (
-        <div className="space-y-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">{draft.modifier_name}</h2>
-            <div className="flex items-center gap-2">
-              <Button size="sm" onClick={handleSave} disabled={updateMutation.isPending}>
-                <Save className="w-4 h-4 mr-1" /> 保存
-              </Button>
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={() => deleteMutation.mutate(selectedId)}
-                disabled={deleteMutation.isPending}
-              >
-                <Trash2 className="w-4 h-4 mr-1" /> 删除
-              </Button>
+      <Dialog open={creating !== null} onOpenChange={(open) => { if (!open) setCreating(null); }}>
+        <DialogContent className="bg-[#15171C] border-[#2A2E37] text-[#e5e5e5]">
+          <DialogHeader><DialogTitle className="text-[#e5e5e5]">新建修饰器定义</DialogTitle></DialogHeader>
+          <div className="space-y-4 py-4">
+            <div>
+              <label className="text-sm text-gray-400 mb-1.5 block">修饰器名（全局唯一，创建后不可改）</label>
+              <Input value={creating?.modifier_name ?? ""} onChange={(e) => setCreating({ ...creating, modifier_name: e.target.value })} placeholder="例如 英雄等级-护甲成长" className="bg-[#0D0F14] border-[#2A2E37] text-[#e5e5e5]" />
+              <p className="text-[11px] text-gray-600 mt-1">效果用 modifier_refs 按这个名字引用。</p>
             </div>
+            <Button onClick={handleCreate} className="w-full bg-[#D97706] hover:bg-[#B45309] text-black">创建</Button>
           </div>
+        </DialogContent>
+      </Dialog>
 
-          <Section title="目标与通道">
+      {!draft ? (
+        <div className="text-sm text-muted-foreground py-12 text-center">从左侧选择一个修饰器，或点击右上角「新建」。</div>
+      ) : (
+        <div className="max-w-3xl space-y-3">
+          {!validation.ok && (
+            <div className="bg-destructive/10 border border-destructive/30 rounded p-3 text-xs text-destructive space-y-1">
+              {validation.issues.filter((item) => item.severity === "error").map((item, index) => (
+                <div key={index}><span className="font-mono font-semibold">{item.field_path}</span>：{item.message}{item.fix ? `（建议：${item.fix}）` : ""}</div>
+              ))}
+            </div>
+          )}
+          {referencingEffects.length > 0 && (
+            <div className="border border-[#2A2E37] rounded p-3 text-xs text-gray-400">
+              被 {referencingEffects.length} 个效果引用：<span className="font-mono text-[#dce2e8]">{referencingEffects.map((effect) => effect.effect_id).join("、")}</span>
+            </div>
+          )}
+
+          <Section title="目标与求值">
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-muted-foreground">修饰器名称</label>
-                <Input
-                  value={draft.modifier_name}
-                  onChange={(e) => setDraft({ ...draft, modifier_name: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="text-xs text-muted-foreground">求值时机（eval_mode）</label>
-                <Select
-                  value={draft.eval_mode}
-                  onValueChange={(eval_mode) => setDraft({ ...draft, eval_mode })}
-                >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Snapshot">Snapshot（施加时快照）</SelectItem>
-                    <SelectItem value="Live">Live（每次重算动态求值）</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <label className="text-xs text-muted-foreground">目标 Computed 属性</label>
-                <Select
-                  value={draft.target_attribute_id}
-                  onValueChange={(target_attribute_id) => {
-                    const attr = computedAttributes.find((a) => a.attribute_id === target_attribute_id);
-                    const ch = attr ? Object.keys(attr.channels || {})[0] || "flat" : draft.channel;
-                    setDraft({ ...draft, target_attribute_id, channel: ch });
-                  }}
-                >
-                  <SelectTrigger><SelectValue placeholder="选择 Computed 属性" /></SelectTrigger>
-                  <SelectContent>
-                    {computedAttributes.map((a) => (
-                      <SelectItem key={a.attribute_id} value={a.attribute_id}>
-                        {a.name} ({a.attribute_id})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <label className="text-xs text-muted-foreground">目标通道（channel）</label>
-                <Select
-                  value={draft.channel}
-                  onValueChange={(channel) => setDraft({ ...draft, channel })}
-                >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {targetChannels.map((ch) => (
-                      <SelectItem key={ch} value={ch}>{ch}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <Field label="修饰器名 modifier_name（引用键，创建后不可改）">
+                <Input value={draft.modifier_name} readOnly className="bg-[#0D0F14] border-[#2A2E37] text-gray-400 h-8 text-xs" />
+              </Field>
+              <TextField label="说明 description" value={draft.description} onChange={(description) => patch({ description })} />
+              <SelectField
+                label="目标属性 target_attribute_id（只能是 Computed）"
+                value={draft.target_attribute_id}
+                options={computedAttributes.map((a) => ({ value: a.attribute_id, label: `${a.name && a.name !== a.attribute_id ? `${a.name} ` : ""}${a.attribute_id}` }))}
+                onChange={(target_attribute_id) => {
+                  const next = computedAttributes.find((a) => a.attribute_id === target_attribute_id);
+                  patch({ target_attribute_id, channel: next ? Object.keys(next.channels)[0] ?? "" : "" });
+                }}
+                hint={computedAttributes.length ? undefined : "还没有任何 Computed 属性，先在属性定义里建"}
+              />
+              <SelectField
+                label="目标通道 channel"
+                value={draft.channel}
+                options={targetChannels.some((channel) => channel === draft.channel) ? targetChannels.map((channel) => ({ value: channel, label: channel })) : [...(draft.channel ? [{ value: draft.channel, label: `${draft.channel} · 未声明` }] : []), ...targetChannels.map((channel) => ({ value: channel, label: channel }))]}
+                onChange={(channel) => patch({ channel })}
+                hint={target && targetChannels.length === 0 ? "这个属性没有声明任何通道" : "通道由目标属性的 channels 声明"}
+              />
+              <SelectField
+                label="求值时机 eval_mode"
+                value={draft.eval_mode}
+                options={[{ value: "Snapshot", label: "Snapshot（施加时算一次，之后固定）" }, { value: "Live", label: "Live（每次重算都重新求值）" }]}
+                onChange={(eval_mode) => patch({ eval_mode })}
+                hint="Live 只对图幅度有意义：常量和配置参数本来就不变"
+              />
+              <div className="flex items-end pb-2"><BoolField label="启用 is_active（停用的定义不能被效果引用）" value={draft.is_active} onChange={(is_active) => patch({ is_active })} /></div>
             </div>
           </Section>
 
-          <Section title="幅度来源（magnitude）">
+          <Section title="幅度来源">
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-muted-foreground">来源类型（source_kind）</label>
-                <Select
-                  value={draft.source_kind}
-                  onValueChange={(source_kind) => setDraft({ ...draft, source_kind })}
-                >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="const">常量（const）</SelectItem>
-                    <SelectItem value="configKey">配置键（configKey）</SelectItem>
-                    <SelectItem value="graph">幅度图（graph）</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {draft.source_kind === "const" && (
-                <div>
-                  <label className="text-xs text-muted-foreground">常量值（const_value）</label>
-                  <Input
-                    type="number"
-                    value={draft.const_value}
-                    onChange={(e) => setDraft({ ...draft, const_value: Number(e.target.value) })}
-                  />
-                </div>
-              )}
-
-              {draft.source_kind === "configKey" && (
-                <div>
-                  <label className="text-xs text-muted-foreground">配置键名（config_key）</label>
-                  <Input
-                    value={draft.config_key}
-                    onChange={(e) => setDraft({ ...draft, config_key: e.target.value })}
-                  />
-                </div>
-              )}
-
+              <SelectField label="来源类型 source_kind" value={draft.source_kind} options={SOURCE_KINDS} onChange={(source_kind) => patch({ source_kind })} />
+              {draft.source_kind === "const" && <NumberField label="常量幅度 const_value" value={draft.const_value} onChange={(const_value) => patch({ const_value })} />}
+              {draft.source_kind === "configKey" && <TextField label="配置参数名 config_key" value={draft.config_key} onChange={(config_key) => patch({ config_key })} placeholder="例如 ratio" hint="引用它的效果必须在 configParams 里声明这个键" />}
               {draft.source_kind === "graph" && (
-                <div>
-                  <label className="text-xs text-muted-foreground">幅度图 ID（magnitude_graph_id）</label>
-                  <Select
-                    value={draft.magnitude_graph_id || "__none__"}
-                    onValueChange={(v) => setDraft({ ...draft, magnitude_graph_id: v === "__none__" ? "" : v })}
-                  >
-                    <SelectTrigger><SelectValue placeholder="选择幅度图" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none__">未选择</SelectItem>
-                      {allGraphIds.map((gid) => (
-                        <SelectItem key={gid} value={gid}>{gid}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <GraphPicker
+                  label="幅度图 magnitude_graph_id"
+                  candidates={graphCandidates.magnitude}
+                  value={draft.magnitude_graph_id}
+                  onChange={(magnitude_graph_id) => patch({ magnitude_graph_id })}
+                  allowNone={false}
+                  hint="只列用途为「曲线 / 幅度」且校验通过的数据图"
+                />
               )}
             </div>
+            <div className="flex items-center gap-2 text-[11px] text-gray-600">
+              幅度图在数据图编辑器里画：
+              <Link to="/UnifiedGraphEditor?type=data" className="inline-flex items-center gap-1 text-[#E2D8B3]"><ExternalLink className="w-3 h-3" />打开数据图编辑器</Link>
+            </div>
+          </Section>
+
+          <Section title="导出后的样子（effects.json modifiers[] 的一项）">
+            <code className="block font-mono text-[10px] text-gray-500 break-all">{JSON.stringify(validation.contract ?? draftToRecord(draft))}</code>
           </Section>
         </div>
       )}
