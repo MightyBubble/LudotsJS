@@ -18,7 +18,9 @@ const CANVAS_ONLY_FIELDS = new Set([
   'label', 'parentId', 'extent', 'zIndex', 'resizing', 'style', 'targetPosition', 'sourcePosition', 'focusable',
   'connectable', 'deletable', 'draggable', 'selectable', 'hidden', 'ariaLabel', 'origin', 'handles', 'domAttributes', 'next',
 ]);
-const OUTPUT_TYPES = { output: 'HaltReturnFloat', output_number: 'HaltReturnFloat', output_boolean: 'HaltReturnBool', output_bool: 'HaltReturnBool' };
+/** 画布上的输出节点类型 → 引擎的返回 op。 */
+export const CANVAS_OUTPUT_TYPES = Object.freeze({ output: 'HaltReturnFloat', output_number: 'HaltReturnFloat', output_boolean: 'HaltReturnBool', output_bool: 'HaltReturnBool' });
+const OUTPUT_TYPES = CANVAS_OUTPUT_TYPES;
 
 const problem = (severity, field_path, message, fix) => issue(severity, field_path, message, fix);
 
@@ -56,8 +58,8 @@ function topologicalOrder(nodes, producerOf) {
 }
 
 function fromCanvas(id, def, kind, issues) {
-  const nodes = [];
-  const opById = new Map();
+  let nodes = [];
+  const canvasIndex = new Map();
   def.nodes.forEach((node, index) => {
     const path = `graphs.${id}.nodes[${index}]`;
     const outputOp = OUTPUT_TYPES[node.type];
@@ -71,17 +73,46 @@ function fromCanvas(id, def, kind, issues) {
     }
     const data = node.data || {};
     const converted = { id: node.id, op };
-    if (op === 'ConstFloat') converted.floatValue = data.value;
-    if (op === 'ConstBool') converted.boolValue = data.value;
+    if (op === 'ConstFloat') converted.floatValue = data.floatValue ?? data.value;
+    if (op === 'ConstBool') converted.boolValue = data.boolValue ?? data.value;
     if (!outputOp) {
       if (op === 'LoadChannelSum' || op === 'LoadChannelProduct' || op === 'LoadChannelInvProduct' || op === 'LoadChannelMin' || op === 'LoadChannelMax' || op === 'LoadChannelCount') converted.channel = data.channel ?? data.key;
       else if (op === 'LoadSelfAttribute' || op === 'LoadSelfAttributeBase') converted.attribute = data.attribute ?? data.key;
       else if (op === 'GetSelfTagCount') converted.tag = data.tag ?? data.key;
       else if (op === 'LoadConfigFloat') converted.configKey = data.configKey ?? data.key;
     }
+    canvasIndex.set(node.id, index);
     nodes.push(converted);
-    opById.set(node.id, op);
   });
+
+  // 输出节点是图的出口。没连到任何输出节点的节点不参与计算，也不进图：留着的话会被排进控制链，
+  // 让输出节点后面还挂着控制边。作者先放着备用的节点就这样，作为提醒报出来，不算错误。
+  const byId = new Map(nodes.map((node, index) => [node.id, index]));
+  const producersOf = new Map();
+  (def.connections || []).forEach((connection) => {
+    const from = byId.get(connection.fromNode);
+    const to = byId.get(connection.toNode);
+    if (from === undefined || to === undefined) return;
+    if (!producersOf.has(to)) producersOf.set(to, []);
+    producersOf.get(to).push(from);
+  });
+  const sinks = nodes.map((node, index) => (CONTROL_GRAPH_OPS[node.op] ? index : -1)).filter((index) => index >= 0);
+  const kept = new Set();
+  // 从输出节点往上游走：走得到的才参与计算。
+  const walk = (index) => {
+    if (kept.has(index)) return;
+    kept.add(index);
+    (producersOf.get(index) || []).forEach(walk);
+  };
+  sinks.forEach(walk);
+  if (sinks.length) {
+    nodes = nodes.filter((node, index) => {
+      if (kept.has(index)) return true;
+      issues.push(problem('info', `graphs.${id}.nodes[${canvasIndex.get(node.id)}]`, `节点 ${node.id} 没有连到输出节点，不参与计算`, '接上，或者删掉'));
+      return false;
+    });
+  }
+
   const indexById = new Map(nodes.map((node, index) => [node.id, index]));
   const producerOf = new Map();
   const valueEdges = [];
@@ -98,6 +129,30 @@ function fromCanvas(id, def, kind, issues) {
     producerOf.set(key, indexById.get(connection.fromNode));
     valueEdges.push({ from: connection.fromNode, to: connection.toNode, toPort: port });
   });
+  // 没连线的输入端口用节点上填的默认值：数值端口默认 0，布尔端口默认 false。补一个常量节点接上去，
+  // 作者不必为了一个 0.5 专门拖一个常量节点。输出节点（控制节点）不补，留给编译器报「缺少输入」。
+  const canvasData = new Map(def.nodes.map((node) => [node.id, node.data || {}]));
+  for (let target = 0; target < nodes.length; target++) {
+    const spec = VALUE_GRAPH_OPS[nodes[target].op];
+    if (!spec) continue;
+    for (const [port, type] of Object.entries(spec.inputs)) {
+      if (producerOf.has(`${target}:${port}`)) continue;
+      const raw = canvasData.get(nodes[target].id)[port];
+      const constId = `${nodes[target].id}__${port}`;
+      if (type === 'float') {
+        const value = raw === undefined || raw === null || raw === '' ? 0 : Number(raw);
+        if (!Number.isFinite(value)) {
+          issues.push(problem('error', `graphs.${id}.nodes`, `节点 ${nodes[target].id} 的 ${port} 不是有效数值：${raw}`, '填一个数，或者接一条线'));
+          continue;
+        }
+        nodes.push({ id: constId, op: 'ConstFloat', floatValue: value });
+      } else {
+        nodes.push({ id: constId, op: 'ConstBool', boolValue: raw === true });
+      }
+      producerOf.set(`${target}:${port}`, nodes.length - 1);
+      valueEdges.push({ from: constId, to: nodes[target].id, toPort: port });
+    }
+  }
   const order = topologicalOrder(nodes, producerOf);
   if (!order) {
     issues.push(problem('error', `graphs.${id}.connections`, '连线成环', '公式图不能有环'));
@@ -113,7 +168,8 @@ function fromCanvas(id, def, kind, issues) {
     controlEdges.push({ from: last.id, fromPort: 'next', to: returnId });
     valueEdges.push({ from: last.id, to: returnId, toPort: 'value' });
   }
-  return { id, kind, entry: nodes[order[0]].id, nodes, controlEdges, valueEdges };
+  // 只有一个节点时没有控制边，是纯数据流形式：这时不能带 entry，编译器按值边自己排。
+  return { id, kind, ...(controlEdges.length ? { entry: nodes[order[0]].id } : {}), nodes, controlEdges, valueEdges };
 }
 
 function fromLinear(id, def, kind, issues) {
