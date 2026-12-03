@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CONTRACT_NODE_SPECS, allowedOpsForUsage, validateContractGraph, contractUsageOf, CONTRACT_OUTPUT_TYPES, GAS_GRAPH_USAGES,
-  defaultContractCanvas, returnTypeForUsage,
+  defaultContractCanvas, returnTypeForUsage, listGraphCandidates,
 } from './gasGraphAuthoring.js';
 import { VALUE_GRAPH_OPS } from '../gas/formulaCompiler.js';
 
@@ -169,4 +169,45 @@ test('校验结果能定位节点；没连到输出的节点只是提醒；新�
   assert.equal(unWired.issues[0].node_id, 'output-output_boolean');
   assert.equal(returnTypeForUsage('attribute_calculation'), 'number');
   assert.equal(returnTypeForUsage('curve'), 'number');
+});
+
+test('选图候选：Core 标准图和合同数据图按「此刻能当什么用」分类，编不过的列出来但标成不可选', () => {
+  const context = { attributes: [{ attribute_id: 'Attack', channels: ['flat', 'pct_add', 'mul'] }, { attribute_id: 'MoveSpeed', channels: ['slow'] }], tags: ['Status.Undying'] };
+  const dataGraphs = [
+    { graph_id: 'Mod.Graph.HalfOfFlat', name: '固定值减半', usage: 'attribute_calculation', return_type: 'number', graph_definition: JSON.stringify({
+      nodes: [
+        { id: 'flat', type: 'LoadChannelSum', data: { channel: 'flat' } },
+        { id: 'half', type: 'MulFloat', data: { b: 0.5 } },
+        { id: 'out', type: CONTRACT_OUTPUT_TYPES.number, data: {}, inputs: [{ id: 'value', type: 'number' }] },
+      ],
+      connections: [port('flat', 'half', 'a'), port('half', 'out', 'value')],
+    }) },
+    { graph_id: 'Mod.Graph.Broken', name: '坏图', usage: 'validation', return_type: 'boolean', graph_definition: JSON.stringify({ nodes: [], connections: [] }) },
+    { graph_id: 'general_one', name: '通用图', usage: 'general', return_type: 'number', graph_definition: '{}' },
+  ];
+  const candidates = listGraphCandidates(dataGraphs, context);
+  const ids = (list) => list.map((entry) => entry.id);
+  assert.deepEqual(ids(candidates.calc), ['LudotsCore.Graph.Formula.StandardStat', 'LudotsCore.Graph.Formula.StrongestSlow', 'Mod.Graph.HalfOfFlat']);
+  assert.deepEqual(ids(candidates.clamp), ['LudotsCore.Graph.Formula.UndyingClamp']);
+  assert.deepEqual(ids(candidates.rule), ['LudotsCore.Graph.Validation.CrossedToZero', 'Mod.Graph.Broken']);
+  assert.deepEqual(ids(candidates.magnitude), []);
+  const broken = candidates.rule.find((entry) => entry.id === 'Mod.Graph.Broken');
+  assert.equal(broken.ok, false);
+  assert.equal(broken.core, false);
+  assert.match(broken.issues[0].message, /画布上没有输出节点/);
+  assert.equal(candidates.calc.find((entry) => entry.id === 'Mod.Graph.HalfOfFlat').label, '固定值减半 · Mod.Graph.HalfOfFlat');
+
+  // 标准三通道之外没有声明 slow 时，最强减速图读不到通道，就不能选。
+  const withoutSlow = listGraphCandidates([], { attributes: [{ attribute_id: 'Attack', channels: ['flat'] }], tags: [] });
+  assert.equal(withoutSlow.calc.find((entry) => entry.id === 'LudotsCore.Graph.Formula.StrongestSlow').ok, false);
+});
+
+test('校验上下文里的通道声明：对象形式（属性记录）和数组形式都认', () => {
+  const canvas = defaultContractCanvas('G.C', 'attribute_calculation');
+  canvas.nodes.unshift({ id: 'flat', type: 'LoadChannelSum', data: { channel: 'flat' } }, { id: 'double', type: 'MulFloat', data: { b: 2 } });
+  canvas.connections.push(port('flat', 'double', 'a'), port('double', 'output-output_number', 'value'));
+  const asObject = validateContractGraph({ ...canvas, usage: 'attribute_calculation', return_type: 'number' }, { attributes: [{ attribute_id: 'Attack', channels: { flat: {}, mul: {} } }], tags: [] });
+  assert.equal(asObject.ok, true, messages(asObject));
+  const asArray = validateContractGraph({ ...canvas, usage: 'attribute_calculation', return_type: 'number' }, { attributes: [{ attribute_id: 'Attack', channels: ['flat'] }], tags: [] });
+  assert.equal(asArray.ok, true, messages(asArray));
 });
