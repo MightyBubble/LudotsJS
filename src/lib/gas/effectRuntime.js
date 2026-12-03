@@ -5,7 +5,7 @@
  * - lifetime：Instant（提交时执行一次 writes）/ After（duration.durationTicks 拍后到期）/ Infinite
  * - duration { durationTicks, periodTicks, clockId }：periodTicks > 0 的效果每个周期拍再执行一次 writes
  * - writes[] { attribute, op, source }：AddCurrent / SetCurrent / AddBase / SetBase
- * - modifiers[] { attribute, channel, eval, source }：持续的通道贡献。Snapshot 施加时求值一次后固定，Live 每次重算都求值
+ * - modifiers[] { attribute, channel, eval, source }：持续的通道贡献。Snapshot 每层施加时各求值一次后固定，Live 整个实例一条、每次重算都求值
  * - stack { limit, policy, overflowPolicy }：同目标同模板合并成一条实例，limit 为 0 表示不限
  * - grantedTags[] { tag, formula, amount, base }：按叠层数给目标加标签计数，叠层变化时按差值增减，到期 / 移除时精确回退
  * - expireCondition { kind, tag, sense }：条件不再成立的那一拍到期
@@ -40,6 +40,10 @@ export const MODIFIER_EVALS = Object.freeze(['Snapshot', 'Live']);
 export const WRITE_OPS = Object.freeze(['AddCurrent', 'SetCurrent', 'AddBase', 'SetBase']);
 /** 与 C# GasConstants.EFFECT_GRANTED_TAGS_MAX 相同。 */
 export const MAX_GRANTED_TAGS = 8;
+/** 与 C# GasConstants 的容量上限相同：持续的通道贡献、配置参数、阶段监听器。 */
+export const MAX_MODIFIERS = 8;
+export const MAX_EFFECT_CONFIG_PARAMS = 32;
+export const MAX_PHASE_LISTENERS = 8;
 /** 标签计数在 C# 里是 ushort，授予量的 amount / base 也落在 [0, 65535]。 */
 export const TAG_COUNT_MAX = 65535;
 
@@ -47,6 +51,7 @@ const fail = (code, message, field_path, fix) => {
   throw new ContractError(code, message, [issue('error', field_path, message, fix)]);
 };
 const isInt = (value) => Number.isInteger(value);
+const isNonEmptyString = (value) => typeof value === 'string' && value.trim() !== '';
 const magnitudeKinds = (source) => ['const', 'configKey', 'graph'].filter((key) => source && key in source);
 
 /** 一条授予标签在给定叠层数下贡献的标签数（C# TagContribution.Compute）。 */
@@ -94,6 +99,7 @@ export function validateEffectTemplate(template, { requireId = true } = {}) {
     if (durable && !isInt(periodTicks)) bad('duration.periodTicks', '必须显式写成整数（不周期执行就写 0）', '填写 0 或正整数');
     else if (isInt(periodTicks) && periodTicks < 0) bad('duration.periodTicks', '不能是负数', '填写 0 或正整数');
     if (durable && !GAS_CLOCK_IDS.includes(clockId)) bad('duration.clockId', `未知的时钟「${clockId}」`, `只能是 ${GAS_CLOCK_IDS.join('、')}`);
+    if (lifetime === 'Infinite' && isInt(durationTicks) && durationTicks !== 0) bad('duration.durationTicks', 'Infinite 效果不按时间到期，durationTicks 只能是 0', '填 0，或者删掉这个键');
     if (lifetime === 'Infinite' && durationTicks === 0 && periodTicks === 0 && clockId === 'FixedFrame') {
       bad('duration', 'Infinite 效果不能带全零的默认 duration', '要周期执行就填 periodTicks，否则删掉 duration');
     }
@@ -108,17 +114,23 @@ export function validateEffectTemplate(template, { requireId = true } = {}) {
     if (!isInt(stack.limit) || stack.limit < 0) bad('stack.limit', '必须是非负整数（0 表示不限层数）', '填写层数上限，0 表示不限');
     if (!STACK_POLICIES.includes(stack.policy)) bad('stack.policy', `未知的叠层时长策略「${stack.policy}」`, `只能是 ${STACK_POLICIES.join('、')}`);
     if (!STACK_OVERFLOW_POLICIES.includes(stack.overflowPolicy)) bad('stack.overflowPolicy', `未知的溢出策略「${stack.overflowPolicy}」`, `只能是 ${STACK_OVERFLOW_POLICIES.join('、')}，必须显式写`);
+    if (lifetime === 'Infinite' && STACK_POLICIES.includes(stack.policy) && stack.policy !== 'KeepDuration') {
+      bad('stack.policy', 'Infinite 效果没有时长可刷新或累加，policy 只能是 KeepDuration', '改成 KeepDuration');
+    }
   }
 
   // ── grantedTags ──
   const grants = template.grantedTags || [];
   if (grants.length && !durable) bad('grantedTags', 'Instant 效果不能授予标签：没有持续期，标签挂不住', '改成 After / Infinite，或删掉 grantedTags');
   if (grants.length > MAX_GRANTED_TAGS) bad('grantedTags', `一个效果最多授予 ${MAX_GRANTED_TAGS} 个标签`, '减少 grantedTags');
+  const grantedPaths = new Set();
   grants.forEach((grant, index) => {
     const path = `grantedTags[${index}]`;
     if (!grant || typeof grant.tag !== 'string' || !grant.tag) { bad(`${path}.tag`, '授予标签需要 tag', '填标签路径'); return; }
+    if (grantedPaths.has(grant.tag)) bad(`${path}.tag`, `标签「${grant.tag}」在本效果里被授予了两次`, '同一个标签只保留一条，把 amount 加起来');
+    grantedPaths.add(grant.tag);
     if (!TAG_FORMULAS.includes(grant.formula)) {
-      bad(`${path}.formula`, grant.formula === 'GraphProgram' ? 'formula = GraphProgram 还不能授权：引擎还没有标签贡献图求值器' : `未知的公式「${grant.formula}」`, `只能是 ${TAG_FORMULAS.join('、')}`);
+      bad(`${path}.formula`, grant.formula === 'GraphProgram' ? 'formula = GraphProgram 禁止配置：引擎还没有标签贡献图的求值器' : `未知的公式「${grant.formula}」`, `只能是 ${TAG_FORMULAS.join('、')}`);
       return;
     }
     if (!isInt(grant.amount) || grant.amount < 0 || grant.amount > TAG_COUNT_MAX) bad(`${path}.amount`, `amount 必须是 [0, ${TAG_COUNT_MAX}] 的整数`, '填写每层贡献数');
@@ -128,6 +140,12 @@ export function validateEffectTemplate(template, { requireId = true } = {}) {
       bad(`${path}.base`, `formula = ${grant.formula} 时不能带 base`, '删掉 base');
     }
     if (grant.graphProgram !== undefined) bad(`${path}.graphProgram`, `formula = ${grant.formula} 时不能带 graphProgram`, '删掉 graphProgram');
+    // 按层数给标签：层数必须有上限，且满层时计数不能顶到 ushort 上限（顶到上限后回退会少算）。
+    if (grant.formula !== 'Fixed' && isInt(grant.amount)) {
+      const base = grant.formula === 'LinearPlusBase' && isInt(grant.base) ? grant.base : 0;
+      if (!(isInt(stack?.limit) && stack.limit > 0)) bad(`${path}.formula`, `按层数给标签（${grant.formula}）的效果必须声明 stack.limit`, '在 stack 里填一个大于 0 的层数上限');
+      else if (base + grant.amount * stack.limit > TAG_COUNT_MAX) bad(`${path}.amount`, `满层（${stack.limit} 层）时标签计数会超过 ${TAG_COUNT_MAX}`, '调小 amount、base 或 stack.limit');
+    }
   });
 
   // ── expireCondition ──
@@ -150,25 +168,47 @@ export function validateEffectTemplate(template, { requireId = true } = {}) {
   });
   const modifiers = template.modifiers || [];
   if (modifiers.length && !durable) bad('modifiers', 'Instant 效果不能挂持续的通道贡献', '即时的改动写进 writes[]；持续贡献改成 After / Infinite');
+  if (modifiers.length > MAX_MODIFIERS) bad('modifiers', `一个效果最多 ${MAX_MODIFIERS} 条持续的通道贡献`, '把同类的贡献合并，或拆成两个效果');
   modifiers.forEach((modifier, index) => {
     const path = `modifiers[${index}]`;
     if (!modifier || typeof modifier.attribute !== 'string' || !modifier.attribute) bad(`${path}.attribute`, '持续贡献需要 attribute', '填目标属性 id');
     if (!modifier || typeof modifier.channel !== 'string' || !modifier.channel) bad(`${path}.channel`, '持续贡献需要 channel', '填目标属性的通道名');
     if (!modifier || magnitudeKinds(modifier.source).length !== 1) bad(`${path}.source`, '幅度来源必须恰好是 const、configKey、graph 之一', '只保留一种来源');
     else if ('graph' in modifier.source && !MODIFIER_EVALS.includes(modifier.eval)) bad(`${path}.eval`, '图幅度必须声明 eval', 'Snapshot 表示施加时求值一次，Live 表示每次重算都求值');
+    else if (!('graph' in modifier.source) && modifier.eval === 'Live') bad(`${path}.eval`, '常量和配置参数幅度不会变，eval 只能是 Snapshot', '改成 Snapshot；需要每次重算的幅度改用图幅度');
   });
 
-  // ── configParams ──
+  // ── configParams / phaseListeners ──
+  const paramCount = Object.keys(template.configParams || {}).length;
+  if (paramCount > MAX_EFFECT_CONFIG_PARAMS) bad('configParams', `一个效果最多声明 ${MAX_EFFECT_CONFIG_PARAMS} 个配置参数`, '删掉用不到的参数');
+  const listeners = template.phaseListeners || [];
+  if (listeners.length && !durable) bad('phaseListeners', 'Instant 效果不能带 phaseListeners：监听器要跨帧存活', '删掉 phaseListeners，或把效果改成 After / Infinite');
+  if (listeners.length > MAX_PHASE_LISTENERS) bad('phaseListeners', `一个效果最多 ${MAX_PHASE_LISTENERS} 个阶段监听器`, '减少 phaseListeners');
   Object.entries(template.configParams || {}).forEach(([key, param]) => {
     const path = `configParams.${key}`;
     if (!param || typeof param !== 'object') bad(path, '配置参数必须是 { type, value } 对象', '补全 type 和 value');
     else {
-      if (typeof param.type !== 'string' || !param.type) bad(`${path}.type`, '配置参数缺少 type', '例如 Float / Int / EffectTemplate / Attribute');
+      if (typeof param.type !== 'string' || !param.type) bad(`${path}.type`, '配置参数缺少 type', `例如 ${Object.keys(CONFIG_PARAM_TYPES).slice(0, 4).join(' / ')}`);
+      else if (!(param.type in CONFIG_PARAM_TYPES)) bad(`${path}.type`, `未知的配置参数类型「${param.type}」`, `只能是 ${Object.keys(CONFIG_PARAM_TYPES).join('、')}`);
       if (param.value === undefined || param.value === null) bad(`${path}.value`, '配置参数缺少 value', '填写取值');
+      else if (param.type in CONFIG_PARAM_TYPES && !CONFIG_PARAM_TYPES[param.type].ok(param.value)) {
+        bad(`${path}.value`, CONFIG_PARAM_TYPES[param.type].message, CONFIG_PARAM_TYPES[param.type].fix);
+      }
     }
   });
   return issues;
 }
+
+/** 配置参数的七种类型（C# EffectTemplateLoader.CompileConfigParams）和各自 value 的合法形状。引用是否存在由编辑器对着整包再查。 */
+export const CONFIG_PARAM_TYPES = Object.freeze({
+  Float: { ok: (value) => typeof value === 'number' && Number.isFinite(value), message: 'Float 参数的 value 必须是有限数值', fix: '填一个数' },
+  Int: { ok: (value) => Number.isInteger(value), message: 'Int 参数的 value 必须是整数', fix: '填一个整数' },
+  EffectTemplate: { ok: isNonEmptyString, message: 'EffectTemplate 参数的 value 必须是效果模板 id', fix: '填一个已存在的 effect_id' },
+  Attribute: { ok: isNonEmptyString, message: 'Attribute 参数的 value 必须是属性 id', fix: '填一个已存在的 attribute_id' },
+  ExchangeOperation: { ok: isNonEmptyString, message: 'ExchangeOperation 参数的 value 必须是交换操作的 id', fix: '填一个已登记的交换操作 id' },
+  EntityTemplate: { ok: isNonEmptyString, message: 'EntityTemplate 参数的 value 必须是实体模板的 id', fix: '填一个已登记的实体模板 id' },
+  LifecycleAttributeValueSource: { ok: (value) => value === 'Base' || value === 'Current', message: 'LifecycleAttributeValueSource 参数的 value 只能是 Base 或 Current', fix: '出生时把哪个值写进新实体：Base 或 Current' },
+});
 
 /** 读一个数值型配置参数。幅度只认 Float / Int，其它类型取不到数。 */
 function readNumberParam(configParams, key, path) {
@@ -274,7 +314,16 @@ export function createEffectRuntime(world) {
     }
   }
 
-  /** 挂上持续的通道贡献。常量和配置参数幅度按「每层一份」算，图幅度按 eval 决定快照还是实时。 */
+  /** Snapshot 图每一层各算一次（新层加进来时按加层后的层数算）；图返回跳过时这一层不占贡献。 */
+  const addSnapshotStack = (slot, mounted, stackCount) => {
+    const value = runMagnitude(slot, mounted.program, stackCount, mounted.config, mounted.path);
+    return value === FORMULA_SKIP ? null : addContribution(world, slot, mounted.attrId, mounted.channelIndex, value);
+  };
+
+  /**
+   * 挂上持续的通道贡献。常量和配置参数幅度一条贡献按「值 × 层数」算；
+   * 图幅度按 eval 分：Snapshot 每层各一条贡献（各算一次后固定），Live 整个实例一条贡献（每次重算都求值）。
+   */
   function mountModifiers(slot, template, stacks) {
     const mounted = [];
     const modifiers = template.modifiers || [];
@@ -286,13 +335,18 @@ export function createEffectRuntime(world) {
       if (channelIndex < 0) fail('GAS.EFFECT.ERR.UnknownChannel', `属性「${modifier.attribute}」没有通道「${modifier.channel}」。`, `${path}.channel`, '先在属性定义里声明通道');
       const kind = magnitudeKinds(modifier.source)[0];
       if (kind === 'graph') {
-        if (!MODIFIER_EVALS.includes(modifier.eval)) fail('GAS.EFFECT.ERR.ModifierEval', '图幅度必须声明 eval', `${path}.eval`, 'Snapshot 表示施加时求值一次，Live 表示每次重算都求值');
+        if (!MODIFIER_EVALS.includes(modifier.eval)) fail('GAS.EFFECT.ERR.ModifierEval', '图幅度必须声明 eval', `${path}.eval`, 'Snapshot 表示每层施加时求值一次，Live 表示每次重算都求值');
         const program = magnitudeProgramOf(modifier.source.graph, `${path}.source.graph`);
+        // Live 图读它自己挂的属性：每次重算都读上一次的结果，自己激发自己，拦下。
+        if (modifier.eval === 'Live' && program.deps.attributes.includes(attrId)) {
+          fail('GAS.EFFECT.ERR.LiveSelfRead', `Live 幅度图「${modifier.source.graph}」读了它自己挂的属性「${modifier.attribute}」。`, `${path}.source.graph`, 'Live 图只读别的属性、标签、叠层数和配置参数');
+        }
         const config = configFor(program, template.configParams, path);
         if (modifier.eval === 'Snapshot') {
-          const value = runMagnitude(slot, program, stacks, config, path);
-          if (value === FORMULA_SKIP) continue;
-          mounted.push({ contribSlot: addContribution(world, slot, attrId, channelIndex, value), kind: 'snapshot' });
+          const entry = { kind: 'snapshot', slots: [], program, config, path, attrId, channelIndex };
+          const contribSlot = addSnapshotStack(slot, entry, stacks);
+          if (contribSlot !== null) entry.slots.push(contribSlot);
+          mounted.push(entry);
         } else {
           mounted.push({ contribSlot: addContribution(world, slot, attrId, channelIndex, { program, stack: stacks, config }), kind: 'live', program, config });
         }
@@ -304,7 +358,7 @@ export function createEffectRuntime(world) {
     return mounted;
   }
 
-  /** 叠层变化后同步贡献：常量按层数放大，Live 图看到新的层数；Snapshot 是施加时的快照，不动。 */
+  /** 叠层变化后同步贡献：常量按层数放大，Live 图看到新的层数；Snapshot 每层各有贡献，加层时已经各自算过。 */
   function restackModifiers(inst) {
     for (const mounted of inst.mountedModifiers) {
       if (mounted.kind === 'const') updateContribution(world, inst.slot, mounted.contribSlot, mounted.value * inst.stacks);
@@ -330,7 +384,10 @@ export function createEffectRuntime(world) {
   function removeEffect(instanceId) {
     const inst = active.get(instanceId);
     if (!inst) return false;
-    for (const mounted of inst.mountedModifiers) removeContribution(world, inst.slot, mounted.contribSlot);
+    for (const mounted of inst.mountedModifiers) {
+      if (mounted.kind === 'snapshot') for (const contribSlot of mounted.slots) removeContribution(world, inst.slot, contribSlot);
+      else removeContribution(world, inst.slot, mounted.contribSlot);
+    }
     addGrantedTags(inst.slot, inst.grants, inst.stacks, -1);
     active.delete(instanceId);
     return true;
@@ -346,6 +403,13 @@ export function createEffectRuntime(world) {
     const slot = resolveEntitySlot(world, targetEntity);
     const writes = template.writes || [];
     if (template.lifetime === 'Instant') {
+      // Instant 没有叠层：读 LoadEffectStack 的幅度图在这里没有意义，拦下（导出器在装载期也查同一条）。
+      for (let i = 0; i < writes.length; i++) {
+        const source = writes[i]?.source;
+        if (source && 'graph' in source && magnitudeProgramOf(source.graph, `writes[${i}].source.graph`).readsStack) {
+          fail('GAS.EFFECT.ERR.StackOnInstant', `Instant 效果没有叠层，幅度图「${source.graph}」不能读 LoadEffectStack。`, `writes[${i}].source.graph`, '换一张不读叠层数的幅度图，或把效果改成 After / Infinite');
+        }
+      }
       executeWrites(slot, writes, template.configParams, 1);
       return null;
     }
@@ -358,8 +422,15 @@ export function createEffectRuntime(world) {
         const full = template.stack.limit > 0 && inst.stacks >= template.stack.limit;
         if (full && template.stack.overflowPolicy === 'RejectNew') return { instanceId: inst.instanceId, accepted: false };
         const previous = inst.stacks;
-        // RemoveOldest：换掉最旧的一层，层数不变。
+        // RemoveOldest：撤掉最旧的一层，层数不变。
         inst.stacks = full ? previous : previous + 1;
+        // Snapshot 图：新加进来的这一层现在各算一次；换层时最旧那一层的快照一起撤掉。
+        for (const mounted of inst.mountedModifiers) {
+          if (mounted.kind !== 'snapshot') continue;
+          if (full && mounted.slots.length) removeContribution(world, slot, mounted.slots.shift());
+          const contribSlot = addSnapshotStack(slot, mounted, inst.stacks);
+          if (contribSlot !== null) mounted.slots.push(contribSlot);
+        }
         applyStackPolicy(inst, template.stack.policy, durationTicks);
         shiftGrantedTags(slot, inst.grants, previous, inst.stacks);
         restackModifiers(inst);
@@ -389,8 +460,7 @@ export function createEffectRuntime(world) {
     for (let step = 0; step < steps; step++) {
       const toExpire = [];
       for (const inst of active.values()) {
-        // 到期条件先于计时：条件不成立的那一拍直接到期。
-        if (inst.expire && !conditionHolds(inst)) { toExpire.push(inst.instanceId); continue; }
+        // 和 C# EffectLifetimeSystem 同序：这一拍到期的周期 writes 先执行，再做到期检查（时长到点或到期条件不成立）。
         if (inst.periodTicks > 0) {
           inst.nextPeriodIn -= 1;
           if (inst.nextPeriodIn <= 0) {
@@ -398,10 +468,8 @@ export function createEffectRuntime(world) {
             executeWrites(inst.slot, inst.template.writes || [], inst.template.configParams, inst.stacks);
           }
         }
-        if (inst.lifetime === 'After') {
-          inst.remainingTicks -= 1;
-          if (inst.remainingTicks <= 0) toExpire.push(inst.instanceId);
-        }
+        const expired = (inst.lifetime === 'After' && --inst.remainingTicks <= 0) || (inst.expire && !conditionHolds(inst));
+        if (expired) toExpire.push(inst.instanceId);
       }
       for (let i = 0; i < toExpire.length; i++) removeEffect(toExpire[i]);
     }
