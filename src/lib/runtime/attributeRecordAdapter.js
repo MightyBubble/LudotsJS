@@ -78,6 +78,7 @@ export function modifierToContract(modifier, index, prefix) {
   };
   if (!['Snapshot', 'Live'].includes(modifier.eval_mode)) return { error: problem('error', `${path}.eval_mode`, '求值时机必须是 Snapshot 或 Live', 'Snapshot 施加时算一次，Live 每次重算都算') };
   if (!['const', 'configKey', 'graph'].includes(modifier.source_kind)) return { error: problem('error', `${path}.source_kind`, '幅度来源必须是 const、configKey、graph 之一', '选一种来源') };
+  if (modifier.source_kind !== 'graph' && modifier.eval_mode === 'Live') return { error: problem('error', `${path}.eval_mode`, '常量和配置参数的幅度不会变，求值时机只能填 Snapshot', '改成 Snapshot；需要每次重算都变的幅度，把来源换成幅度图') };
   const source = sourceByKind[modifier.source_kind];
   if (!source) {
     const [field, hint] = modifier.source_kind === 'const' ? ['const_value', '填一个有限的数'] : modifier.source_kind === 'configKey' ? ['config_key', '填所属效果 configParams 里的参数名'] : ['magnitude_graph_id', '选一张幅度图'];
