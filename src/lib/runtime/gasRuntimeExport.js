@@ -10,13 +10,14 @@
 import { compileDefinitions } from '../gas/definitions.js';
 import { listUnconfirmedOps } from '../gas/formulaCompiler.js';
 import { ContractError, issue } from '../gas/errors.js';
+import { validateEffectTemplateBlocks } from '../gas/effectTemplateBlocks.js';
 import { toEngineGraph } from './graphAdapter.js';
 import { CORE_GRAPHS } from './coreGraphs.js';
 import { normalizeModifierRecord, modifierToContract } from './attributeRecordAdapter.js';
 
 export const ATTRIBUTE_EXPORT_KEYS = ['name', 'description', 'defaultBaseValue', 'mode', 'channels', 'calcGraph', 'variants', 'constraints', 'events'];
 export const EFFECT_PASSTHROUGH_FIELDS = [
-  'categories', 'tags', 'presetType', 'lifetime', 'participatesInResponse', 'expireCondition', 'duration', 'targetQuery', 'targetFilter',
+  'categories', 'presetType', 'lifetime', 'participatesInResponse', 'expireCondition', 'duration', 'targetQuery', 'targetFilter',
   'targetDispatch', 'projectile', 'unitCreation', 'displacement', 'relation', 'revealArea', 'submitOrderFromBlackboard',
   'progression', 'phaseGraphs', 'phaseListeners', 'configParams', 'grantedTags', 'stack',
 ];
@@ -194,6 +195,8 @@ function convertEffect(effect, definitions, issues, modifierIndex) {
   if (!['Instant', 'After', 'Infinite'].includes(effect.lifetime)) issues.push(error(`effects.${id}.lifetime`, `未知的效果生命周期：${effect.lifetime}`, 'Instant、After、Infinite 三选一'));
   const converted = { id };
   EFFECT_PASSTHROUGH_FIELDS.forEach((key) => { if (effect[key] !== undefined) converted[key] = effect[key]; });
+  // 效果分类在记录里叫 tags，引擎叫 categories：引擎遇到 tags 键直接拒收（EffectTemplateLoader.RejectForbiddenFields）。
+  if (effect.tags !== undefined) converted.categories = effect.tags;
 
   if ((effect.modifiers || []).length) {
     issues.push(error(`effects.${id}.modifiers`, 'modifiers[] 是旧的写法（Add / Multiply / Override），引擎新合同不认', '即时的改动写进 writes[]；持续的通道贡献在修饰器定义里建好，再用 modifier_refs 引用'));
@@ -281,6 +284,18 @@ export function buildGasRuntimeFiles(input = {}) {
   effects.forEach((effect) => {
     const converted = convertEffect(effect, definitions, issues, modifierIndex);
     if (converted) engineEffects.push(converted);
+  });
+
+  // 各预设块的内部规则在导出前按同一份规则再查一遍（effectTemplateBlocks.js，对齐 C# EffectTemplateLoader）：
+  // 编辑器实时校验、运行时施加和导出必须同判，引擎装不下的效果不许导出。包内自带效果和图的登记表，引用存在性也查。
+  const blockRefs = {
+    effects,
+    actionGraphs: normalizeGraphRecords(input.graphs).map((record) => ({ action_id: record.graph_id ?? record.id })),
+  };
+  effects.forEach((effect) => {
+    validateEffectTemplateBlocks(effect, blockRefs).forEach((item) => {
+      issues.push({ ...item, field_path: `effects.${effect.effect_id}.${item.field_path}` });
+    });
   });
 
   const blocked = issues.some((item) => item.severity === 'error');
