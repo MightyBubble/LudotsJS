@@ -1,4 +1,3 @@
-import React from 'react';
 import { Input } from '@/components/ui/input';
 import { getLudotsFieldText } from './ludotsNodeI18n';
 
@@ -14,7 +13,7 @@ export default function RuntimeNodeFields({ fields, data, onChange, locale, opti
           : sourceOptions;
         return (
           <label key={field.key} className="block">
-            <span className="mb-0.5 block font-mono text-[9px] text-gray-500">{getLudotsFieldText(field.key, locale)}</span>
+            <span className="mb-0.5 block font-mono text-[9px] text-gray-500">{field.label || getLudotsFieldText(field.key, locale)}</span>
             {field.type === 'boolean' ? (
               <input type="checkbox" checked={Boolean(value)} onChange={e => onChange({ [field.key]: e.target.checked })} className="nodrag h-3.5 w-3.5 accent-primary" />
             ) : field.type === 'select' ? (
