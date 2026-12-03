@@ -1,4 +1,4 @@
-import { validateCSharpGraph } from './csharpGraphContract';
+import { validateCSharpGraph } from './csharpGraphContract.js';
 
 const EFFECT_FIELDS = [
   'tags','presetType','lifetime','participatesInResponse','expireCondition','duration','modifiers','targetQuery','targetFilter','targetDispatch','projectile',
@@ -24,9 +24,59 @@ const clean = (value) => {
   return value;
 };
 
-export function effectToCSharp(effect) {
+const LEGACY_OP_FOR_WRITE = { AddCurrent: 'Add', AddBase: 'Add', SetCurrent: 'Override', SetBase: 'Override' };
+
+/** 幅度固化成常量。const 直接用；configKey 按效果声明的参数值固化（并提示）；图幅度今天的引擎没有对应物，报错。 */
+function legacyValue(effect, source, at, errors, warnings) {
+  if (typeof source?.const === 'number') return source.const;
+  if (typeof source?.configKey === 'string') {
+    const param = effect.configParams?.[source.configKey];
+    if (typeof param?.value !== 'number') { errors.push(`${at}: configParams.${source.configKey} 不是数值，没法固化`); return null; }
+    warnings.push(`${at}: configKey「${source.configKey}」按效果里声明的值 ${param.value} 固化成常量（今天的引擎没有配置参数幅度）`);
+    return param.value;
+  }
+  errors.push(`${at}: 图幅度在今天的引擎里没有对应物，导不了；等引擎升级到 writes[] / modifiers[] 合同后用 GAS 运行时导出`);
+  return null;
+}
+
+/**
+ * 作者态的 writes[] + modifier_refs → 今天引擎的 modifiers[]（{ attribute, op, value }）。
+ * 这是有损桥接：AddCurrent / AddBase → Add，SetCurrent / SetBase → Override，幅度一律固化成常量。
+ */
+export function effectToLegacyModifiers(effect, modifierIndex = new Map()) {
+  const errors = [];
+  const warnings = [];
+  const modifiers = [];
+  const id = effect.effect_id;
+  (effect.writes || []).forEach((write, index) => {
+    const at = `${id}.writes[${index}]`;
+    const op = LEGACY_OP_FOR_WRITE[write.op];
+    if (!op) { errors.push(`${at}: 未知写入操作 ${write.op}`); return; }
+    const value = legacyValue(effect, write.source, at, errors, warnings);
+    if (value !== null) modifiers.push({ attribute: write.attribute, op, value });
+  });
+  (effect.modifier_refs || []).forEach((name, index) => {
+    const at = `${id}.modifier_refs[${index}]（${name}）`;
+    const record = modifierIndex.get(name);
+    if (!record) { errors.push(`${at}: 找不到修饰器定义`); return; }
+    const source = record.source_kind === 'const' ? { const: record.const_value }
+      : record.source_kind === 'configKey' ? { configKey: record.config_key }
+        : record.source_kind === 'graph' ? { graph: record.magnitude_graph_id } : null;
+    if (!source || typeof record.target_attribute_id !== 'string' || !record.target_attribute_id) { errors.push(`${at}: 修饰器定义不完整`); return; }
+    const value = legacyValue(effect, source, at, errors, warnings);
+    if (value !== null) modifiers.push({ attribute: record.target_attribute_id, op: 'Add', value });
+  });
+  if ((effect.modifiers || []).length) errors.push(`${id}.modifiers: 是旧写法的残留，导出器只认 writes[] + modifier_refs`);
+  return { modifiers, errors, warnings };
+}
+
+/** 今天的引擎格式：EffectTemplateConfig，修改器只有 Add / Multiply / Override 三种。 */
+export function effectToCSharp(effect, modifierIndex) {
+  const { modifiers, ...rest } = effect;
   const output = { id: effect.effect_id };
-  EFFECT_FIELDS.forEach(key => { if (effect[key] !== undefined) output[key] = clean(effect[key]); });
+  const bridged = effectToLegacyModifiers(effect, modifierIndex);
+  EFFECT_FIELDS.forEach(key => { if (key !== 'modifiers' && rest[key] !== undefined) output[key] = clean(rest[key]); });
+  if (bridged.modifiers.length) output.modifiers = bridged.modifiers;
   return output;
 }
 
@@ -40,13 +90,22 @@ export function graphToCSharp(record) {
   return clean({ ...graph, id: record.action_id, kind: 'Effect', outputs: graph.outputs || [] });
 }
 
-export function buildRuntimeFiles(effects, actionGraphs) {
+/**
+ * 今天的引擎格式。effects 是作者态（writes[] + modifier_refs），modifierDefinitions 是被引用的修饰器定义。
+ * 桥接不了的地方进 errors 阻断，有损但能表达的地方进 warnings 提示。
+ */
+export function buildRuntimeFiles(effects, actionGraphs, modifierDefinitions = []) {
   const errors = [];
+  const warnings = [];
+  const modifierIndex = new Map(modifierDefinitions.map((record) => [record.modifier_name, record]));
   const effectIds = new Set();
   effects.forEach((effect, index) => {
     if (!effect.effect_id) errors.push(`effects[${index}]: 缺少 effect_id`);
     if (effectIds.has(effect.effect_id)) errors.push(`Effect id 重复：${effect.effect_id}`);
     effectIds.add(effect.effect_id);
+    const bridged = effectToLegacyModifiers(effect, modifierIndex);
+    errors.push(...bridged.errors);
+    warnings.push(...bridged.warnings);
     Object.entries(effect.configParams || {}).forEach(([key, param]) => {
       if (!CONFIG_TYPES.has(param?.type)) errors.push(`${effect.effect_id}.configParams.${key}: 不支持类型 ${param?.type || '(空)'}`);
       if (param?.value === undefined || param?.value === null || param?.value === '') errors.push(`${effect.effect_id}.configParams.${key}: value 缺失`);
@@ -70,7 +129,7 @@ export function buildRuntimeFiles(effects, actionGraphs) {
       graphs.push(graph);
     } catch (error) { errors.push(error.message); }
   });
-  return { errors, effects: effects.map(effectToCSharp), graphs };
+  return { errors, warnings, effects: effects.map((effect) => effectToCSharp(effect, modifierIndex)), graphs };
 }
 
 export function downloadRuntimeJson(filename, value) {
