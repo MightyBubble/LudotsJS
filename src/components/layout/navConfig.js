@@ -133,7 +133,7 @@ export const NAV_GROUPS = [
     key: 'simulation',
     label: '模拟与诊断',
     items: [
-      { page: 'NewAttributeSimulator', label: '属性计算器', icon: Calculator },
+      { page: 'NewAttributeSimulator', label: 'GAS 沙盘', icon: Calculator },
       { page: 'TagSimulator', label: '标签模拟器', icon: Zap },
       { page: 'Playground', label: 'Playground', icon: Gamepad2 },
       { page: 'History', label: 'Tag History', icon: Activity },
