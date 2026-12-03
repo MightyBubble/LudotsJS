@@ -157,8 +157,9 @@ test('校验结果能定位节点；没连到输出的节点只是提醒；新�
     connections: [port('stack', 'bonus', 'a'), port('bonus', 'out', 'value')],
   };
   const result = validateContractGraph(canvas);
-  assert.equal(result.ok, true, messages(result));
-  assert.deepEqual(result.issues.map((i) => [i.severity, i.node_id, i.message]), [['info', 'spare', '节点 spare 没有连到输出节点，不参与计算']]);
+  // 没连到输出的节点不参与计算：作者以为它算了其实没算，按错误拦下。
+  assert.equal(result.ok, false, messages(result));
+  assert.deepEqual(result.issues.map((i) => [i.severity, i.node_id, i.message]), [['error', 'spare', '节点 spare 没有连到输出节点，不参与计算']]);
 
   const fresh = defaultContractCanvas('Mod.Graph.New', 'validation');
   assert.equal(fresh.nodes.length, 1);
