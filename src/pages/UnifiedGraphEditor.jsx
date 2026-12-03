@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -29,8 +29,18 @@ import { useLocation } from 'react-router-dom';
 import PageActions from '@/components/shell/PageActions';
 import { SearchBox, ToolButton } from '@/components/shell/ui';
 import { EFFECT_BUILTIN_OPERATIONS, buildEffectBuiltinGraph } from '@/components/graph/effectBuiltinGraphs';
+import ContractGraphStatus from '@/components/graph/ContractGraphStatus';
+import { STANDARD_CHANNEL_LABELS } from '@/components/graph/gasFormulaNodes';
+import { contractUsageOf, validateContractGraph, defaultContractCanvas, returnTypeForUsage } from '@/lib/runtime/gasGraphAuthoring';
 import useProjectScope from '@/lib/projectScope';
 import { defaultLevelBlueprintGraph, parseLevelBlueprintGraph, serializeLevelBlueprintGraph } from '@/lib/levelBlueprint/levelBlueprintGraphContract';
+
+const EMPTY = {};
+
+const shallowEqual = (a, b) => {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.is(a[key], b[key]));
+};
 
 // 纯函数图默认节点：入口 + 返回
 function buildFunctionDefaultNodes(returnType) {
@@ -80,8 +90,24 @@ export default function UnifiedGraphEditorPage() {
   // Structure Editor State
   const [editingNodeId, setEditingNodeId] = useState(null);
   const [selectedConnectionId, setSelectedConnectionId] = useState(null);
+  // 校验面板点名要看的节点
+  const [focusRequest, setFocusRequest] = useState(null);
 
   const queryClient = useQueryClient();
+
+  // 合同图里的「属性 / 通道 / 标签」下拉选项，以及按用途实时编译时核对引用，都要这两张表。
+  const { data: gasAttributes = EMPTY } = useQuery({
+    queryKey: ['attributes'],
+    queryFn: () => base44.entities.Attribute.list(),
+    initialData: [],
+    enabled: contractUsageOf(currentGraph) !== null,
+  });
+  const { data: gasTags = EMPTY } = useQuery({
+    queryKey: ['gameplayTags'],
+    queryFn: () => base44.entities.GameplayTag.list(),
+    initialData: [],
+    enabled: contractUsageOf(currentGraph) !== null,
+  });
 
   const { data: dataGraphs = [] } = useQuery({
     queryKey: ['dataGraphs'],
@@ -162,13 +188,16 @@ export default function UnifiedGraphEditorPage() {
   const createMutation = useMutation({
     mutationFn: (data) => {
       if (data.graph_type === 'data') {
+        // 合同图（属性计算 / 校验 / 曲线）从出生就带一个输出节点：出口是显式的。出口类型由用途决定。
+        const usage = contractUsageOf(data);
+        const graphId = data.name.toLowerCase().replace(/\s+/g, '_');
         return base44.entities.DataGraph.create({
-          graph_id: data.name.toLowerCase().replace(/\s+/g, '_'),
+          graph_id: graphId,
           name: data.name,
           description: data.description,
           usage: data.usage || 'general',
-          return_type: data.return_type || 'number',
-          graph_definition: JSON.stringify({ nodes: [], connections: [], blackboard: {} })
+          return_type: usage ? returnTypeForUsage(usage) : (data.return_type || 'number'),
+          graph_definition: JSON.stringify(usage ? defaultContractCanvas(graphId, usage) : { nodes: [], connections: [], blackboard: {} })
         });
       } else if (data.graph_type === 'action') {
         return base44.entities.ActionGraph.create({
@@ -289,11 +318,17 @@ export default function UnifiedGraphEditorPage() {
     if (graph.graph_type === 'function' && !loadedNodes.some(n => n.type === 'function_entry')) {
       loadedNodes = [...buildFunctionDefaultNodes(graph.return_type || 'void'), ...loadedNodes];
     }
+    // 合同图必须有输出节点：存下来的图没有，就先在画布上摆一个（保存时才写回）。
+    const usage = contractUsageOf(graph);
+    if (usage && !loadedNodes.some((node) => getNodeConfig(node.type)?.gasOutput)) {
+      loadedNodes = [...loadedNodes, ...defaultContractCanvas(graph.graph_id, usage).nodes];
+    }
 
     setCurrentGraph(graph);
     setNodes(loadedNodes);
     setConnections(graphDef.connections || []);
     setBlackboard(graphDef.blackboard || {});
+    setFocusRequest(null);
   };
 
   useEffect(() => {
@@ -302,10 +337,32 @@ export default function UnifiedGraphEditorPage() {
     if (graph) { setSelectedGraph(graph); openGraph(graph); }
   }, [requestedGraphId, allGraphs, selectedGraph?.action_id]);
 
+  // 合同图：按用途实时编译。通过 = 这张图此刻能当属性公式 / 钳制 / 事件规则 / 幅度用；不通过 = 问题清单，保存被拦。
+  const contractUsage = contractUsageOf(currentGraph);
+  const contractStatus = useMemo(() => (contractUsage ? validateContractGraph(
+    { id: currentGraph.graph_id, usage: contractUsage, return_type: currentGraph.return_type, nodes, connections },
+    { attributes: gasAttributes, tags: gasTags.map((tag) => tag.full_path) },
+  ) : null), [contractUsage, currentGraph, nodes, connections, gasAttributes, gasTags]);
+
+  const gasNodeOptions = useMemo(() => {
+    // 通道是各属性自己声明的，下拉里给出现有的全部通道名。
+    const channels = [...new Set(gasAttributes.flatMap((attribute) => Object.keys(attribute.channels || {})))];
+    return {
+      gasAttributes: gasAttributes.map((attribute) => ({ value: attribute.attribute_id, label: `${attribute.name || attribute.attribute_id} · ${attribute.attribute_id}` })),
+      gasChannels: channels.map((channel) => ({ value: channel, label: STANDARD_CHANNEL_LABELS[channel] ? `${STANDARD_CHANNEL_LABELS[channel]} · ${channel}` : channel })),
+      gasTags: gasTags.map((tag) => ({ value: tag.full_path, label: tag.name && tag.name !== tag.full_path ? `${tag.name} · ${tag.full_path}` : tag.full_path })),
+    };
+  }, [gasAttributes, gasTags]);
+
   const saveGraph = useCallback(() => {
     if (!currentGraph) return;
     if (currentGraph.action_id?.startsWith('Builtin.') || currentGraph.action_id === 'Graph.Lifecycle.DeployConsumeSource') {
       alert('C# Builtin 与内置 Runtime Graph 为只读引用，不能覆盖');
+      return;
+    }
+    if (contractStatus && !contractStatus.ok) {
+      const count = contractStatus.issues.filter((item) => item.severity === 'error').length;
+      alert(`这张合同图还有 ${count} 个问题，修完才能保存。清单在画布左下角，点一条可以定位到节点。`);
       return;
     }
 
@@ -320,7 +377,7 @@ export default function UnifiedGraphEditorPage() {
       entity_type: currentGraph.entity_type,
       data: { graph_definition: graphDefinition }
     });
-  }, [currentGraph, nodes, connections, blackboard, updateMutation]);
+  }, [currentGraph, nodes, connections, blackboard, updateMutation, contractStatus]);
 
   const updateReturnType = useCallback((newReturnType) => {
     if (!currentGraph || (currentGraph.entity_type !== 'FunctionGraph' && currentGraph.entity_type !== 'DataGraph')) return;
@@ -414,14 +471,18 @@ export default function UnifiedGraphEditorPage() {
     };
 
     const newNode = {
-      id: `node-${Date.now()}`,
+      // 输出节点的 id 以 output- 开头：编辑器据此锁定它（不可删、只画端口）。合同图只有一个出口。
+      id: config.gasOutput ? `output-${type}-${Date.now()}` : `node-${Date.now()}`,
       type,
       position,
       data: { ...(config.defaultData || {}), ...(defaultData[type] || {}), ...(blackboardKey && type.startsWith('level_variable_') ? { variableKey: blackboardKey } : {}) },
       inputs: config.inputs || [],
-      outputs: config.outputs || []
+      outputs: config.outputs || [],
+      ...(config.gasOutput ? { locked: true } : {})
     };
-    setNodes(prev => [...prev, newNode]);
+    setNodes(prev => (config.gasOutput && prev.some((node) => getNodeConfig(node.type)?.gasOutput)
+      ? prev
+      : [...prev, newNode]));
   }, []);
 
   const updateNodePosition = useCallback((nodeId, position) => {
@@ -463,8 +524,13 @@ export default function UnifiedGraphEditorPage() {
       c.fromNode === connection.fromNode && c.fromPort === connection.fromPort &&
       c.toNode === connection.toNode && c.toPort === connection.toPort
     );
-    if (!exists) setConnections(prev => [...prev, connection]);
-  }, [connections, nodes]);
+    if (exists) return;
+    setConnections(prev => [
+      // 合同图是纯数据流，一个输入端口只接一条线：接到已经有线的端口上，就顶掉原来那条。
+      ...(contractUsage ? prev.filter(c => !(c.toNode === connection.toNode && c.toPort === connection.toPort)) : prev),
+      connection
+    ]);
+  }, [connections, nodes, contractUsage]);
 
   const deleteConnection = useCallback((connectionId) => {
     setConnections(prev => prev.filter(c => c.id !== connectionId));
@@ -474,18 +540,24 @@ export default function UnifiedGraphEditorPage() {
     if (!currentGraph) return;
 
     const { connectionValues: connValues } = evaluateGraph({ nodes, connections, blackboard });
-    setConnectionValues(connValues);
-
     const nodeConnectedValues = {};
     connections.forEach(conn => {
       if (!nodeConnectedValues[conn.toNode]) nodeConnectedValues[conn.toNode] = {};
       nodeConnectedValues[conn.toNode][conn.toPort] = connValues[conn.id];
     });
 
-    setNodes(prev => prev.map(node => ({
-      ...node,
-      connectedValues: nodeConnectedValues[node.id] || {}
-    })));
+    // 数值没变就原样返回。每次都换新对象的话，nodes 一变这个 effect 就重跑，重跑又让 nodes 变，停不下来。
+    setConnectionValues(prev => (shallowEqual(prev, connValues) ? prev : connValues));
+    setNodes(prev => {
+      let changed = false;
+      const next = prev.map(node => {
+        const values = nodeConnectedValues[node.id] || EMPTY;
+        if (shallowEqual(node.connectedValues || EMPTY, values)) return node;
+        changed = true;
+        return { ...node, connectedValues: values };
+      });
+      return changed ? next : prev;
+    });
   }, [nodes.length, connections, blackboard, currentGraph, nodes]);
 
   const handleCreate = () => {
@@ -493,10 +565,18 @@ export default function UnifiedGraphEditorPage() {
       alert('请填写图名称');
       return;
     }
+    // 图靠 graph_id 被属性、修饰器、规则引用，重名会让引用指错。
+    const graphId = newGraph.name.toLowerCase().replace(/\s+/g, '_');
+    if (newGraph.graph_type === 'data' && dataGraphs.some((graph) => graph.graph_id === graphId)) {
+      alert(`已经有一张 graph_id 为「${graphId}」的数据图，换个名字`);
+      return;
+    }
     createMutation.mutate(newGraph);
   };
 
+  // 页面刚打开时还没选图（currentGraph 为 null），这两项都得能安全求值，否则首帧就崩。
   const runtimeReadOnly = currentGraph?.action_id?.startsWith('Builtin.') || currentGraph?.action_id === 'Graph.Lifecycle.DeployConsumeSource';
+  const saveBlocked = !currentGraph || runtimeReadOnly || (contractStatus ? !contractStatus.ok : false);
   const editorPane = currentGraph ? (
     <div className="flex-1 bg-[#0D0F14] flex flex-col overflow-hidden min-w-0">
       <div className="flex-1 relative overflow-hidden overscroll-contain">
@@ -504,7 +584,7 @@ export default function UnifiedGraphEditorPage() {
           onZoomIn={() => setZoom(prev => Math.min(prev + 0.1, 2))}
           onZoomOut={() => setZoom(prev => Math.max(prev - 0.1, 0.5))}
           onResetView={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
-          onToggleBlackboard={() => setShowBlackboard(prev => !prev)}
+          onToggleBlackboard={contractUsage ? undefined : () => setShowBlackboard(prev => !prev)}
           onToggleInfo={() => setShowInfo(prev => !prev)}
           zoom={zoom}
           showBlackboard={showBlackboard}
@@ -513,6 +593,7 @@ export default function UnifiedGraphEditorPage() {
         <GraphCanvas
           nodes={nodes}
           connections={connections}
+          focusRequest={focusRequest}
           zoom={zoom}
           pan={pan}
           onPanChange={setPan}
@@ -529,7 +610,7 @@ export default function UnifiedGraphEditorPage() {
           onSelectConnection={(id) => setSelectedConnectionId(id)}
           onPaneContextMenu={setNodeMenu}
           variableNodeTypes={currentGraph.graph_type === 'level' ? { read: 'level_variable_read', write: 'level_variable_write' } : undefined}
-          nodeFieldOptions={currentGraph.graph_type === 'level' ? levelNodeOptions : undefined}
+          nodeFieldOptions={contractUsage ? gasNodeOptions : currentGraph.graph_type === 'level' ? levelNodeOptions : undefined}
           />
 
         {nodeMenu && (
@@ -537,9 +618,14 @@ export default function UnifiedGraphEditorPage() {
             x={nodeMenu.x}
             y={nodeMenu.y}
             graphType={currentGraph.graph_type}
+            usage={contractUsage}
             onAdd={(type) => addNodeAtPosition(type, nodeMenu.position)}
             onClose={() => setNodeMenu(null)}
           />
+        )}
+
+        {contractStatus && (
+          <ContractGraphStatus status={contractStatus} onSelectNode={(id) => setFocusRequest({ id, at: Date.now() })} />
         )}
 
         {showInfo && (
@@ -548,7 +634,7 @@ export default function UnifiedGraphEditorPage() {
           </FloatingPanel>
         )}
 
-        {showBlackboard && (
+        {showBlackboard && !contractUsage && (
           <FloatingPanel
             title={currentGraph.graph_type === 'query' ? '查询模拟' : currentGraph.graph_type === 'level' ? '关卡变量' : '黑板变量'}
             icon={Database}
@@ -565,7 +651,10 @@ export default function UnifiedGraphEditorPage() {
 
         <div className="absolute bottom-4 right-4 bg-black/70 backdrop-blur-sm px-3 py-2 rounded text-white/60 text-xs font-mono space-y-1">
           <div>类型: {graphTypeLabel(currentGraph)}</div>
-          {returnTypeOptions(currentGraph).length > 0 && (
+          {contractUsage ? (
+            // 合同图的出口由用途决定：规则图返回布尔，其余返回数值。
+            <div>返回: {returnTypeForUsage(contractUsage)}（由用途决定）</div>
+          ) : returnTypeOptions(currentGraph).length > 0 && (
             <div className="flex items-center gap-2">
               <span>返回:</span>
               <Dialog open={isEditingType} onOpenChange={setIsEditingType}>
@@ -606,7 +695,7 @@ export default function UnifiedGraphEditorPage() {
           if (typeFilter !== 'all') setNewGraph(prev => ({ ...prev, graph_type: typeFilter }));
           setIsCreating(true);
         }}>新建</ToolButton>
-        <ToolButton icon={Save} onClick={saveGraph} disabled={!currentGraph || currentGraph.action_id?.startsWith('Builtin.') || currentGraph.action_id === 'Graph.Lifecycle.DeployConsumeSource'}>保存</ToolButton>
+        <ToolButton icon={Save} onClick={saveGraph} disabled={saveBlocked}>保存</ToolButton>
       </PageActions>
       <Dialog open={isCreating} onOpenChange={setIsCreating}>
           <DialogContent className="bg-[#15171C] border-[#2A2E37] text-[#e5e5e5]">
@@ -653,16 +742,24 @@ export default function UnifiedGraphEditorPage() {
               {(newGraph.graph_type === 'data' || newGraph.graph_type === 'function') && (
                 <div>
                   <label className="text-sm text-gray-400 mb-1.5 block">{newGraph.graph_type === 'data' ? '出口类型' : '返回类型'}</label>
-                  <Select value={newGraph.return_type} onValueChange={(v) => setNewGraph({ ...newGraph, return_type: v })}>
-                    <SelectTrigger className="bg-[#0D0F14] border-[#2A2E37] text-[#e5e5e5]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="bg-[#15171C] border-[#2A2E37]">
-                      {(newGraph.graph_type === 'data' ? DATA_RETURN_TYPES : FUNCTION_RETURN_TYPES).map(t => (
-                        <SelectItem key={t} value={t} className="text-[#e5e5e5] hover:bg-[#1E2128]">{t}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  {contractUsageOf(newGraph) ? (
+                    // 合同图的出口由用途决定，不让人选：规则图返回布尔，其余返回数值。
+                    <div className="h-10 flex items-center rounded-md border border-[#2A2E37] bg-[#0D0F14] px-3 text-sm text-gray-400">
+                      {returnTypeForUsage(newGraph.usage)}
+                      <span className="ml-2 text-xs text-gray-600">由用途决定</span>
+                    </div>
+                  ) : (
+                    <Select value={newGraph.return_type} onValueChange={(v) => setNewGraph({ ...newGraph, return_type: v })}>
+                      <SelectTrigger className="bg-[#0D0F14] border-[#2A2E37] text-[#e5e5e5]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="bg-[#15171C] border-[#2A2E37]">
+                        {(newGraph.graph_type === 'data' ? DATA_RETURN_TYPES : FUNCTION_RETURN_TYPES).map(t => (
+                          <SelectItem key={t} value={t} className="text-[#e5e5e5] hover:bg-[#1E2128]">{t}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
                 </div>
               )}
               <Button onClick={handleCreate} className="w-full bg-[#D97706] hover:bg-[#B45309] text-black">创建</Button>
