@@ -12,6 +12,7 @@ import { listUnconfirmedOps } from '../gas/formulaCompiler.js';
 import { ContractError, issue } from '../gas/errors.js';
 import { toEngineGraph } from './graphAdapter.js';
 import { CORE_GRAPHS } from './coreGraphs.js';
+import { normalizeModifierRecord, modifierToContract } from './attributeRecordAdapter.js';
 
 export const ATTRIBUTE_EXPORT_KEYS = ['name', 'description', 'defaultBaseValue', 'mode', 'channels', 'calcGraph', 'variants', 'constraints', 'events'];
 export const EFFECT_PASSTHROUGH_FIELDS = [
@@ -71,40 +72,77 @@ function referencedGraphIds(definitions) {
   return ids;
 }
 
-/** 扫一遍效果，把图幅度用到的图都登记成幅度图。 */
-function collectMagnitudeGraphIds(effects) {
+/** 扫一遍效果，把幅度用到的图都登记成幅度图：writes 里的图幅度，以及引用的修饰器定义里的幅度图。 */
+function collectMagnitudeGraphIds(effects, modifierIndex) {
   const ids = new Set();
   for (const effect of effects || []) {
-    for (const modifier of effect.modifiers || []) {
-      const graph = modifier.source?.graph ?? modifier.graph;
-      if (typeof graph === 'string') ids.add(graph);
+    for (const write of effect.writes || []) {
+      if (typeof write.source?.graph === 'string') ids.add(write.source.graph);
+    }
+    for (const name of effect.modifier_refs || []) {
+      const record = modifierIndex.get(name);
+      if (record?.source_kind === 'graph' && typeof record.magnitude_graph_id === 'string') ids.add(record.magnitude_graph_id);
     }
   }
   return [...ids].sort();
 }
 
-const attributeOf = (modifier) => modifier.attribute;
+/**
+ * 修饰器定义按名字建索引。名字是 Effect.modifier_refs 引用的键，重复了引用就指不清。
+ */
+export function indexModifierDefinitions(modifierDefinitions, issues) {
+  const index = new Map();
+  (modifierDefinitions || []).forEach((record, i) => {
+    const name = typeof record === 'string' ? record : record?.modifier_name;
+    if (typeof name !== 'string' || !name) { issues.push(error(`modifierDefinitions[${i}].modifier_name`, '修饰器定义缺少 modifier_name', '填一个全局唯一的名字')); return; }
+    if (index.has(name)) { issues.push(error(`modifierDefinitions[${i}].modifier_name`, `修饰器名字重复：${name}`, '名字是 Effect.modifier_refs 引用的键，全局唯一')); return; }
+    index.set(name, normalizeModifierRecord(record));
+  });
+  return index;
+}
 
-/** 旧效果的 { attribute, op, value } 修改器，按目标属性的模式映射成 writes 或 modifiers。导入器也用它。 */
+/**
+ * 校验一条引擎合同的 modifiers[] 项（持续的通道贡献），context 是 { definitions, durable, configParams }。
+ * 编辑器的实时校验和导出器共用这一份规则。
+ */
+export function validateContractModifier(modifier, path, context, issues) {
+  let ok = true;
+  const def = context.definitions[modifier.attribute];
+  if (!def) { issues.push(error(`${path}.attribute`, `属性 ${modifier.attribute} 没有定义`, '先在属性定义表里声明')); return false; }
+  if (def.mode !== 'Computed') { issues.push(error(`${path}.attribute`, `持续修改器只能指向 Computed 属性，${modifier.attribute} 是 ${def.mode}`, '资源型属性请通过它的上限属性来加成')); ok = false; }
+  if (typeof modifier.channel !== 'string' || !(modifier.channel in (def.channels || {}))) { issues.push(error(`${path}.channel`, `属性 ${modifier.attribute} 没有声明通道「${modifier.channel}」`, '在属性定义的 channels 里加上这个通道')); ok = false; }
+  if (!context.durable) issues.push(error(path, 'Instant 效果不能挂持续的通道修改器', '持续修改器只属于 After / Infinite 效果；即时的改动写进 writes'));
+  // configParams 没给（单独校验一条修饰器定义时）就不查参数键：那取决于引用它的效果。
+  if (modifier.source && typeof modifier.source.configKey === 'string' && context.configParams && !(modifier.source.configKey in context.configParams)) {
+    issues.push(error(`${path}.source.configKey`, `效果没有声明配置参数「${modifier.source.configKey}」`, '在效果的 configParams 里声明这个键'));
+    ok = false;
+  }
+  return validateSource(null, `${path}.source`, modifier.source, issues, true, modifier.eval) && ok;
+}
+
+/**
+ * 旧效果的 { attribute, op, value } 修改器，按目标属性的模式映射成 writes 或 modifiers。
+ * 只给导入器和一次性数据迁移用；导出器本身不再接受这种写法。
+ */
 export function convertLegacyModifiers(effect, definitions, issues) {
   const durable = effect.lifetime !== 'Instant';
   const writes = [];
   const modifiers = [];
   (effect.modifiers || []).forEach((modifier, index) => {
     const path = `effects.${effect.effect_id}.modifiers[${index}]`;
-    const def = definitions[attributeOf(modifier)];
-    if (!def) { issues.push(error(`${path}.attribute`, `属性 ${attributeOf(modifier)} 没有定义`, '先在属性定义表里声明')); return; }
+    const def = definitions[modifier.attribute];
+    if (!def) { issues.push(error(`${path}.attribute`, `属性 ${modifier.attribute} 没有定义`, '先在属性定义表里声明')); return; }
     const computed = def.mode === 'Computed';
     if (!durable) {
-      if (modifier.op === 'Add') writes.push({ attribute: attributeOf(modifier), op: computed ? 'AddBase' : 'AddCurrent', source: { const: modifier.value } });
-      else if (modifier.op === 'Override') writes.push({ attribute: attributeOf(modifier), op: computed ? 'SetBase' : 'SetCurrent', source: { const: modifier.value } });
+      if (modifier.op === 'Add') writes.push({ attribute: modifier.attribute, op: computed ? 'AddBase' : 'AddCurrent', source: { const: modifier.value } });
+      else if (modifier.op === 'Override') writes.push({ attribute: modifier.attribute, op: computed ? 'SetBase' : 'SetCurrent', source: { const: modifier.value } });
       else issues.push(error(`${path}.op`, '即时效果的 Multiply 在新合同里没有对应的写法', '改用 Effect 图按当前值计算，或者拆成 AddCurrent'));
       return;
     }
-    if (!computed) { issues.push(error(`${path}.attribute`, `持续修改器只能指向 Computed 属性，${attributeOf(modifier)} 是 Direct`, '资源型属性请通过它的上限属性来加成')); return; }
+    if (!computed) { issues.push(error(`${path}.attribute`, `持续修改器只能指向 Computed 属性，${modifier.attribute} 是 Direct`, '资源型属性请通过它的上限属性来加成')); return; }
     const channel = LEGACY_CHANNEL_FOR_OP[modifier.op];
-    if (!channel || !(channel in (def.channels || {}))) { issues.push(error(`${path}.op`, `属性 ${attributeOf(modifier)} 没有声明通道「${modifier.op}」对应的 ${channel}`, '在属性定义的 channels 里加上这个通道')); return; }
-    modifiers.push({ attribute: attributeOf(modifier), channel, source: { const: modifier.value } });
+    if (!channel || !(channel in (def.channels || {}))) { issues.push(error(`${path}.op`, `属性 ${modifier.attribute} 没有声明通道「${modifier.op}」对应的 ${channel}`, '在属性定义的 channels 里加上这个通道')); return; }
+    modifiers.push({ attribute: modifier.attribute, channel, eval: 'Snapshot', source: { const: modifier.value } });
   });
   return { writes, modifiers };
 }
@@ -141,7 +179,15 @@ function validateSource(effect, path, source, issues, requireEval = false, evalV
   return true;
 }
 
-function convertEffect(effect, definitions, issues) {
+/**
+ * 把一条效果记录转成沙盘运行时用的模板：writes[] 内联，modifier_refs 按名字展开成 modifiers[]。
+ * context 是 { definitions, modifierIndex }。导出走 buildGasRuntimeFiles，不经过这里。
+ */
+export function toEffectTemplate(effect, context, issues = []) {
+  return convertEffect(effect, context.definitions, issues, context.modifierIndex);
+}
+
+function convertEffect(effect, definitions, issues, modifierIndex) {
   const id = effect.effect_id;
   if (typeof id !== 'string' || !id) { issues.push(error('effects[].effect_id', '效果缺少 effect_id', '填上唯一的 id')); return null; }
   const durable = effect.lifetime !== 'Instant';
@@ -149,31 +195,26 @@ function convertEffect(effect, definitions, issues) {
   const converted = { id };
   EFFECT_PASSTHROUGH_FIELDS.forEach((key) => { if (effect[key] !== undefined) converted[key] = effect[key]; });
 
-  const usesNewShape = Array.isArray(effect.writes) || (effect.modifiers || []).some((modifier) => 'channel' in modifier || 'source' in modifier);
-  let writes = [];
-  let modifiers = [];
-  if (usesNewShape) {
-    writes = (effect.writes || []).map((write) => clean({ attribute: write.attribute, op: write.op, source: write.source }));
-    // eval 归一到修改器这一层；输入里写在 source 内的也挪出来。
-    modifiers = (effect.modifiers || []).map((modifier) => {
-      const { eval: evalInSource, ...source } = modifier.source || {};
-      return clean({ attribute: modifier.attribute, channel: modifier.channel, source, eval: modifier.eval ?? evalInSource });
-    });
-    writes.forEach((write, index) => validateWrite(effect, index, write, definitions, issues));
-    modifiers.forEach((modifier, index) => {
-      const path = `effects.${id}.modifiers[${index}]`;
-      const def = definitions[modifier.attribute];
-      if (!def) { issues.push(error(`${path}.attribute`, `属性 ${modifier.attribute} 没有定义`, '先在属性定义表里声明')); return; }
-      if (def.mode !== 'Computed') { issues.push(error(`${path}.attribute`, `持续修改器只能指向 Computed 属性，${modifier.attribute} 是 ${def.mode}`, '资源型属性请通过它的上限属性来加成')); return; }
-      if (!(modifier.channel in (def.channels || {}))) { issues.push(error(`${path}.channel`, `属性 ${modifier.attribute} 没有声明通道「${modifier.channel}」`, '在属性定义的 channels 里加上这个通道')); return; }
-      if (!durable) issues.push(error(path, 'Instant 效果不能挂持续的通道修改器', '持续修改器只属于 After / Infinite 效果；即时的改动写进 writes'));
-      validateSource(effect, `${path}.source`, modifier.source, issues, true, modifier.eval ?? modifier.source?.eval);
-    });
-  } else {
-    const legacy = convertLegacyModifiers(effect, definitions, issues);
-    writes = legacy.writes;
-    modifiers = legacy.modifiers;
+  if ((effect.modifiers || []).length) {
+    issues.push(error(`effects.${id}.modifiers`, 'modifiers[] 是旧的写法（Add / Multiply / Override），引擎新合同不认', '即时的改动写进 writes[]；持续的通道贡献在修饰器定义里建好，再用 modifier_refs 引用'));
   }
+
+  const writes = (effect.writes || []).map((write) => clean({ attribute: write.attribute, op: write.op, source: write.source }));
+  writes.forEach((write, index) => validateWrite(effect, index, write, definitions, issues));
+
+  // 持续的通道贡献按名字引用修饰器定义，导出时内联进 modifiers[]。
+  const refs = effect.modifier_refs;
+  if (refs !== undefined && !Array.isArray(refs)) issues.push(error(`effects.${id}.modifier_refs`, 'modifier_refs 必须是修饰器名字的数组', '写成 [ "修饰器名" ]'));
+  const modifiers = [];
+  (Array.isArray(refs) ? refs : []).forEach((name, index) => {
+    const path = `effects.${id}.modifier_refs[${index}]`;
+    const record = typeof name === 'string' ? modifierIndex.get(name) : undefined;
+    if (!record) { issues.push(error(path, `找不到修饰器「${typeof name === 'string' ? name : ''}」`, '先在修饰器定义里建好，名字要完全一致')); return; }
+    if (!record.is_active) { issues.push(error(path, `修饰器「${name}」已停用`, '启用它，或者从这条效果里移除引用')); return; }
+    const result = modifierToContract(record, index, `effects.${id}.modifier_refs`);
+    if (result.error) { issues.push(result.error); return; }
+    if (validateContractModifier(result.modifier, `effects.${id}.modifiers[${index}]`, { definitions, durable, configParams: effect.configParams ?? {} }, issues)) modifiers.push(clean(result.modifier));
+  });
   if (writes.length) converted.writes = writes;
   if (modifiers.length) converted.modifiers = modifiers;
   return converted;
@@ -181,9 +222,10 @@ function convertEffect(effect, definitions, issues) {
 
 /**
  * 构建三份引擎文件。输入：
- *   attributes  { 名字: 定义 } 或带 attribute_id 的记录数组
- *   graphs      图记录数组（graph_id 加 graph_definition），或 { 图 id: 定义 }
- *   effects     效果记录数组，新旧两种修改器写法都接受
+ *   attributes           { 名字: 定义 } 或带 attribute_id 的定义记录数组（引擎合同的 camelCase 键名）
+ *   graphs               图记录数组（graph_id 加 graph_definition），或 { 图 id: 定义 }；通用数据图（usage = general）不进合同，跳过
+ *   effects              效果记录数组：writes[] 内联，持续的通道贡献用 modifier_refs 按名字引用
+ *   modifierDefinitions  修饰器定义记录数组，被 modifier_refs 引用
  * 返回 { issues, blocked, files, extensionOps, summary }。blocked 为真时 files 是 null。
  */
 export function buildGasRuntimeFiles(input = {}) {
@@ -191,18 +233,18 @@ export function buildGasRuntimeFiles(input = {}) {
   const { definitions, issues: attributeIssues } = normalizeAttributeRecords(input.attributes);
   issues.push(...attributeIssues);
   const effects = Array.isArray(input.effects) ? input.effects : [];
+  const modifierIndex = indexModifierDefinitions(input.modifierDefinitions, issues);
 
   const engineGraphs = {};
-  const availableGraphs = {};
   normalizeGraphRecords(input.graphs).forEach((record) => {
+    if (record.usage === 'general') return;
     const id = record.graph_id ?? record.id;
     if (id in CORE_GRAPHS) return;
     const { graph, issues: graphIssues } = toEngineGraph(record);
     issues.push(...graphIssues);
     if (graph) engineGraphs[id] = graph;
-    availableGraphs[id] = record;
   });
-  const magnitudeGraphIds = collectMagnitudeGraphIds(effects);
+  const magnitudeGraphIds = collectMagnitudeGraphIds(effects, modifierIndex);
   const referenced = [...referencedGraphIds(definitions), ...magnitudeGraphIds].filter((id) => !(id in CORE_GRAPHS));
   referenced.forEach((id) => {
     if (!(id in engineGraphs)) issues.push(error('graphs', `找不到被引用的图「${id}」`, '确认图已存在，id 要完全一致；Core 标准图的 id 以 LudotsCore.Graph 开头'));
@@ -218,7 +260,7 @@ export function buildGasRuntimeFiles(input = {}) {
 
   const engineEffects = [];
   effects.forEach((effect) => {
-    const converted = convertEffect(effect, definitions, issues);
+    const converted = convertEffect(effect, definitions, issues, modifierIndex);
     if (converted) engineEffects.push(converted);
   });
 
