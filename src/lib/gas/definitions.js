@@ -87,8 +87,12 @@ export function compileDefinitions(definitions, graphs = {}, options = {}) {
     const path = `attributes.${name}`;
     if (!isPlainObject(def)) { problems.push(problem(path, '属性定义必须是对象', '检查这一条的写法')); return; }
     for (const key of Object.keys(def)) {
-      if (!DEFINITION_KEYS.includes(key)) problems.push(problem(`${path}.${key}`, `未知字段 ${key}`, '删掉它，属性定义只接受 mode、channels、calcGraph、variants、constraints、events、description'));
+      if (!DEFINITION_KEYS.includes(key)) problems.push(problem(`${path}.${key}`, `未知字段 ${key}`, `删掉它，属性定义只接受 ${DEFINITION_KEYS.join('、')}`));
     }
+    // 元数据不参与计算，但类型必须正确：显示名和默认初值会进引擎文件，被 HUD 和出生流程读取。
+    if (def.name !== undefined && (typeof def.name !== 'string' || !def.name.trim())) problems.push(problem(`${path}.name`, 'name 必须是非空字符串', '填显示名称，或者删掉这个字段'));
+    if (def.description !== undefined && typeof def.description !== 'string') problems.push(problem(`${path}.description`, 'description 必须是字符串', '填说明文字，或者删掉这个字段'));
+    if (def.defaultBaseValue !== undefined && !isNumber(def.defaultBaseValue)) problems.push(problem(`${path}.defaultBaseValue`, 'defaultBaseValue 必须是有限数值', '填一个数，或者删掉这个字段'));
     if (def.mode !== 'Computed' && def.mode !== 'Direct') { problems.push(problem(`${path}.mode`, 'mode 必须是 Computed 或 Direct', '计算型属性选 Computed，直写型属性选 Direct')); return; }
     if (def.mode === 'Computed') {
       if (typeof def.calcGraph !== 'string' || !def.calcGraph) problems.push(problem(`${path}.calcGraph`, 'Computed 属性必须绑定 calcGraph', '选一张 Formula 图'));
