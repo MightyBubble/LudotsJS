@@ -420,3 +420,51 @@ test('运行结果与手算的 float32 逐步一致', () => {
   const program = compileValueGraph(graph);
   assert.equal(program.run(makeCtx()), strictArithmetic.add(strictArithmetic.add(f32(0.1), f32(0.2)), f32(0.3)));
 });
+
+test('除数为 0：常量 0 在编译期拦下，运行期变出来的 0 失败关闭', () => {
+  const issuesOf = (fn) => {
+    try {
+      fn();
+    } catch (error) {
+      if (error instanceof ContractError) return error;
+      throw error;
+    }
+    throw new Error('期望这里失败关闭，却没有抛错');
+  };
+  const byConstZero = {
+    id: 'Graph.Formula.DivByConstZero',
+    nodes: [{ id: 'hp', op: 'LoadSelfAttribute', attribute: 'AttackPower' }, { id: 'zero', op: 'ConstFloat', floatValue: 0 }, { id: 'div', op: 'DivFloat' }],
+    valueEdges: [edge('hp', 'div', 'a'), edge('zero', 'div', 'b')],
+  };
+  assert.match(issuesOf(() => compileValueGraph(byConstZero, { resolve, purpose: 'magnitude' })).issues.map((item) => `${item.field_path}: ${item.message}`).join('\n'), /div\.b: DivFloat 的除数是常量 0/);
+
+  const byAttribute = {
+    id: 'Graph.Formula.DivByAttribute',
+    nodes: [{ id: 'hp', op: 'LoadSelfAttribute', attribute: 'AttackPower' }, { id: 'divisor', op: 'LoadSelfAttribute', attribute: 'Strength' }, { id: 'div', op: 'DivFloat' }],
+    valueEdges: [edge('hp', 'div', 'a'), edge('divisor', 'div', 'b')],
+  };
+  const program = compileValueGraph(byAttribute, { resolve, purpose: 'magnitude' });
+  const ctx = makeCtx();
+  ctx.selfCurrent[ATTRIBUTES.AttackPower] = 10;
+  ctx.selfCurrent[ATTRIBUTES.Strength] = 0;
+  assert.equal(issuesOf(() => program.run(ctx)).code, 'GAS.FORMULA.ERR.DivideByZero');
+  ctx.selfCurrent[ATTRIBUTES.Strength] = 4;
+  assert.equal(program.run(ctx), 2.5);
+});
+
+test('纯数据流图必须恰好一个输出节点：两个没有下游的节点在编译期拦下', () => {
+  const twoSinks = {
+    id: 'Graph.Formula.TwoSinks',
+    nodes: [...standardStat.nodes, { id: 'loose', op: 'ConstFloat', floatValue: 1 }],
+    valueEdges: standardStat.valueEdges,
+  };
+  let error = null;
+  try {
+    compileValueGraph(twoSinks, { resolve });
+  } catch (caught) {
+    error = caught;
+  }
+  assert.ok(error instanceof ContractError);
+  assert.equal(error.code, 'GAS.FORMULA.ERR.OutputCount');
+  assert.deepEqual(error.issues.map((item) => item.field_path), ['result', 'loose']);
+});
