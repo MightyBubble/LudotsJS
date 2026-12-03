@@ -131,6 +131,19 @@ test('导出整包：属性、图、效果三份文件', () => {
   assert.ok(!planned.includes('ConstFloat') && !planned.includes('AddFloat'), '引擎已有的 op 不该出现在合同扩展清单里');
 });
 
+test('效果分类：记录里的 tags 导出成引擎的 categories，不再带 tags 键（引擎遇到 tags 直接拒收）', () => {
+  const tagged = { effect_id: 'Effect.Tagged', presetType: 'InstantDamage', lifetime: 'Instant', participatesInResponse: true, tags: ['Damage'], writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: -1 } }] };
+  const result = pack({ effects: [tagged] });
+  assert.equal(result.blocked, false, messages(result));
+  const [effect] = result.files['GAS/effects.json'];
+  assert.deepEqual(effect.categories, ['Damage']);
+  assert.equal('tags' in effect, false);
+  // 分类最多一个：导出路径同样拦下。
+  const tooMany = pack({ effects: [{ ...tagged, tags: ['Damage', 'Buff'] }] });
+  assert.equal(tooMany.blocked, true);
+  assert.match(messages(tooMany), /effects\.Effect\.Tagged\.tags: 效果分类最多一个/);
+});
+
 test('导出的三份文件能被直接装载并跑出正确结果', () => {
   const { files } = pack();
   const graphById = Object.fromEntries(files['GAS/graphs.json'].map((graph) => [graph.id, graph]));
