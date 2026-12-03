@@ -258,6 +258,52 @@ test('读取自身属性、标签计数和配置参数', () => {
   assert.deepEqual(program.deps.configKeys, [CONFIG.bonus]);
 });
 
+test('SelectFloat：纯数据流图里的条件选择，两种结果都对', () => {
+  const graph = {
+    id: 'Select.Test',
+    nodes: [
+      { id: 'tags', op: 'GetSelfTagCount', tag: 'Status.Undying' },
+      { id: 'zero', op: 'ConstFloat', floatValue: 0 },
+      { id: 'has', op: 'CompareGtFloat' },
+      { id: 'one', op: 'ConstFloat', floatValue: 1 },
+      { id: 'proposed', op: 'LoadProposedValue' },
+      { id: 'pick', op: 'SelectFloat' },
+    ],
+    valueEdges: [
+      edge('tags', 'has', 'a'), edge('zero', 'has', 'b'),
+      edge('has', 'pick', 'condition'), edge('one', 'pick', 'a'), edge('proposed', 'pick', 'b'),
+    ],
+  };
+  const program = compileValueGraph(graph, { resolve, purpose: 'clamp' });
+  assert.equal(program.run(makeCtx({ proposed: -30, tagCounts: Uint16Array.from([0, 1]) })), 1);
+  assert.equal(program.run(makeCtx({ proposed: -30, tagCounts: Uint16Array.from([0, 0]) })), -30);
+  // SkipWhen 只属于幅度图，钳制图里不能用。
+  compileFailure({ ...graph, id: 'Skip.Clamp', nodes: graph.nodes.map((n) => (n.id === 'pick' ? { id: 'pick', op: 'SkipWhen' } : n)), valueEdges: graph.valueEdges.filter((e) => e.toPort !== 'a') }, { resolve, purpose: 'clamp' });
+});
+
+test('SkipWhen：条件成立时幅度图返回「本次不生效」', () => {
+  const graph = {
+    id: 'Skip.Test',
+    nodes: [
+      { id: 'tags', op: 'GetSelfTagCount', tag: 'Status.Active' },
+      { id: 'zero', op: 'ConstFloat', floatValue: 0 },
+      { id: 'none', op: 'CompareEqFloat' },
+      { id: 'stack', op: 'LoadEffectStack' },
+      { id: 'per', op: 'ConstFloat', floatValue: 5 },
+      { id: 'mul', op: 'MulFloat' },
+      { id: 'gate', op: 'SkipWhen' },
+    ],
+    valueEdges: [
+      edge('tags', 'none', 'a'), edge('zero', 'none', 'b'),
+      edge('stack', 'mul', 'a'), edge('per', 'mul', 'b'),
+      edge('none', 'gate', 'condition'), edge('mul', 'gate', 'value'),
+    ],
+  };
+  const program = compileValueGraph(graph, { resolve, purpose: 'magnitude' });
+  assert.equal(program.run(makeCtx({ tagCounts: Uint16Array.from([0, 0]), stackCount: 3 })), FORMULA_SKIP);
+  assert.equal(program.run(makeCtx({ tagCounts: Uint16Array.from([2, 0]), stackCount: 3 })), 15);
+});
+
 test('不在词表里的 op 一律拒绝，并给出改法', () => {
   for (const op of ['RandomFloat01', 'LoadAttribute', 'ReadCalendarDayIndex', 'SendEvent', 'blackboard_get']) {
     const graph = { id: `Bad.${op}`, nodes: [{ id: 'a', op }, { id: 'ret', op: 'HaltReturnFloat' }], entry: 'a', controlEdges: [next('a', 'ret')] };
