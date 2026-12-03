@@ -8,7 +8,7 @@ import { base44 } from '@/api/base44Client';
 import { ALIGNMENT_ROWS, STAGES, STATUS_KEYS, STATUS_LABEL, STATUS_TITLES, stageOf, summarizeAlignment } from '@/lib/runtime/alignmentMatrix';
 import { FIXTURE_NAMES, loadAllFixtures, runFixture } from '@/lib/runtime/runFixture';
 import { buildGasRuntimeFiles } from '@/lib/runtime/gasRuntimeExport';
-import { importLegacyAttributeRecords } from '@/lib/runtime/gasRuntimeImport';
+import { buildSchemaInputsFromRecords } from '@/lib/runtime/attributeRecordAdapter';
 import { downloadRuntimeJson } from '@/lib/runtime/ludotsRuntimeExport';
 
 const CHIP_TONE = {
@@ -108,10 +108,11 @@ export default function AlignmentMatrixPage() {
     }
   };
 
+  // Attribute 实体已经是合同形状，经适配器归一后直接喂给导出器；图记录由导出器自己转换。
   const tryExport = () => {
-    const legacy = importLegacyAttributeRecords(attributes);
-    const result = buildGasRuntimeFiles({ attributes: legacy.definitions, graphs: dataGraphs, effects });
-    setExportState({ status: 'done', issues: [...legacy.issues, ...result.issues], result });
+    const { definitions } = buildSchemaInputsFromRecords(attributes, dataGraphs);
+    const result = buildGasRuntimeFiles({ attributes: definitions, graphs: dataGraphs, effects });
+    setExportState({ status: 'done', issues: [...result.issues], result });
   };
 
   const passed = check.results.filter((item) => item.ok).length;
