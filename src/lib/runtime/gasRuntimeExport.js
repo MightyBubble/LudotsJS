@@ -257,6 +257,25 @@ export function buildGasRuntimeFiles(input = {}) {
     if (!(error instanceof ContractError)) throw error;
     issues.push(...error.issues);
   }
+  // Instant 效果没有叠层，它的 writes 不能用读 LoadEffectStack 的幅度图；Live 图不能读它自己挂的属性。
+  if (schema) {
+    effects.forEach((effect) => {
+      if (effect?.lifetime === 'Instant') {
+        (effect.writes || []).forEach((write, index) => {
+          const program = write?.source && typeof write.source.graph === 'string' ? schema.magnitudePrograms.get(write.source.graph) : null;
+          if (program?.readsStack) issues.push(error(`effects.${effect.effect_id}.writes[${index}].source.graph`, `Instant 效果没有叠层，幅度图「${write.source.graph}」不能读 LoadEffectStack`, '换一张不读叠层数的幅度图，或把效果改成 After / Infinite'));
+        });
+      }
+      (Array.isArray(effect?.modifier_refs) ? effect.modifier_refs : []).forEach((name, index) => {
+        const record = modifierIndex.get(name);
+        const program = record?.source_kind === 'graph' && typeof record.magnitude_graph_id === 'string' ? schema.magnitudePrograms.get(record.magnitude_graph_id) : null;
+        const attrId = record ? schema.ids.get(record.target_attribute_id) : undefined;
+        if (record?.eval_mode === 'Live' && program && attrId !== undefined && program.deps.attributes.includes(attrId)) {
+          issues.push(error(`effects.${effect.effect_id}.modifier_refs[${index}]`, `Live 幅度图「${record.magnitude_graph_id}」读了它自己挂的属性「${record.target_attribute_id}」，每次重算都会自己激发自己`, 'Live 图只读别的属性、标签、叠层数和配置参数'));
+        }
+      });
+    });
+  }
 
   const engineEffects = [];
   effects.forEach((effect) => {
