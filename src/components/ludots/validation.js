@@ -1,5 +1,5 @@
 import { EFFECT_PRESET_TYPES } from './effectPresetTypes';
-import { EFFECT_PRESETS } from './effectPresetDefinitions';
+import { EFFECT_PRESETS, requiredPresetFields } from './effectPresetDefinitions';
 import { modifierToContract, normalizeModifierRecord } from '@/lib/runtime/attributeRecordAdapter';
 import { validateContractModifier } from '@/lib/runtime/gasRuntimeExport';
 import { validateEffectTemplate } from '@/lib/gas/effectRuntime';
@@ -18,7 +18,8 @@ export function validateEffect(effect, refs = {}) {
   if (!EFFECT_PRESET_TYPES.includes(effect.presetType)) out.push(issue('error', 'presetType', '不是 C# EffectPresetType', '选择有效枚举'));
   if (!preset.allowedLifetimes.includes(effect.lifetime)) out.push(issue('error', 'lifetime', '不符合 preset_types.json 的 allowedLifetimes', `选择 ${preset.allowedLifetimes.join(' / ')}`));
   const isList = (field) => field === 'writes' || field === 'modifier_refs';
-  (preset.fields || []).forEach(field => { if (isList(field) ? !(effect[field] || []).length : effect[field] == null) out.push(issue('error', field, `${effect.presetType} 需要 ${field}`, '配置 Preset 必需字段')); });
+  // 预设必须带的块以生命周期为准（Buff 的 duration 只在 After 时必填）。
+  requiredPresetFields(effect.presetType, effect.lifetime).forEach(field => { if (isList(field) ? !(effect[field] || []).length : effect[field] == null) out.push(issue('error', field, `${effect.presetType} 需要 ${field}`, '配置 Preset 必需字段')); });
   (preset.anyOf || []).forEach(group => { if (!group.some(field => (effect[field] || []).length)) out.push(issue('error', group[0], `${effect.presetType} 至少要配 ${group.join(' 或 ')} 中的一样`, '加一条持续通道贡献，或一条属性写入')); });
   if (effect.participatesInResponse === undefined) out.push(issue('error', 'participatesInResponse', '必须明确是否参与响应', '设置 true 或 false'));
   if ((effect.tags || []).length > 1) out.push(issue('error', 'tags', 'C# Loader 最多允许一个顶层 tag', '只保留一个 tag'));
