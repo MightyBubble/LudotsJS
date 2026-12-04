@@ -4,6 +4,7 @@ import { modifierToContract, normalizeModifierRecord } from '@/lib/runtime/attri
 import { validateContractModifier } from '@/lib/runtime/gasRuntimeExport';
 import { validateEffectTemplate } from '@/lib/gas/effectRuntime';
 import { validateEffectTemplateBlocks } from '@/lib/gas/effectTemplateBlocks';
+import { getGlobalTableRows, LUDOTS_TABLE_IDS } from './globalTableRefs';
 
 const issue = (severity, field_path, message, fix) => ({ severity, field_path, message, fix });
 /** C# ExecItemKind 的 9 种执行项：引擎装载白名单，编辑器的可选列表和这里的校验都以它为准。 */
@@ -62,8 +63,9 @@ export function validateEffect(effect, refs = {}) {
     validateContractModifier(converted.modifier, `modifiers[${i}]`, { definitions, durable, configParams }, out);
   });
   // 各预设块的内部规则（块与预设的对应、必填子字段、枚举、互斥、范围）和运行时 / 导出器同一份；
-  // 效果、动作图、标签的引用存在性在这里对着整包查。
-  out.push(...validateEffectTemplateBlocks(effect, refs));
+  // 效果、动作图、标签的引用存在性在这里对着整包查；分发预设对着全局常量里的分发预设表查。
+  const dispatchPresets = getGlobalTableRows(refs.constants, LUDOTS_TABLE_IDS.targetDispatchPresets).map(item => item.constant_key);
+  out.push(...validateEffectTemplateBlocks(effect, { ...refs, dispatchPresets }));
   // 配置参数：类型决定 value 的形状。EffectTemplate 必须指向存在的效果模板（C# 查不到模板 id 就装载失败）。
   Object.entries(effect.configParams || {}).forEach(([key, param]) => {
     if (!param || typeof param !== 'object') return;
