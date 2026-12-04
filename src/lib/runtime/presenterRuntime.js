@@ -1,5 +1,5 @@
-import { readInstanceOverrides } from './presenterOverrides';
-import { resolvePresenterChildren, usesInstanceChildren } from './presenterComposition';
+import { readInstanceOverrides } from './presenterOverrides.js';
+import { resolvePresenterChildren, usesInstanceChildren } from './presenterComposition.js';
 
 const valueOf = (entry) => entry?.lane === 'Int' ? entry.intValue : entry?.lane === 'Vector' ? entry.vectorValue : entry?.floatValue;
 
@@ -9,9 +9,11 @@ const mergeDefinition = (definition, definitions, trail = new Set()) => {
   if (!parent) return definition;
   const nextTrail = new Set(trail).add(definition.presenter_id);
   const base = mergeDefinition(parent, definitions, nextTrail);
+  // 子定义里值为 null 的字段算「没填」：后端会给没填的字段补 null，不能让它盖掉父定义的值。
+  const own = Object.fromEntries(Object.entries(definition).filter(([, value]) => value != null));
   return {
     ...base,
-    ...definition,
+    ...own,
     behaviors: [...(base.behaviors || []), ...(definition.behaviors || [])],
     paramDefaults: [...(base.paramDefaults || []), ...(definition.paramDefaults || [])],
     rules: [...(base.rules || []), ...(definition.rules || [])],
