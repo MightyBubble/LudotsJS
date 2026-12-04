@@ -1,7 +1,7 @@
 import React from 'react';
 import VectorField from './VectorField';
 
-export default function PerformerTransformEditor({ transform = {}, onChange, compact = false }) {
+export default function PresenterTransformEditor({ transform = {}, onChange, compact = false }) {
   const patchTransform = next => onChange({ ...transform, ...next });
   return (
     <div className={`grid grid-cols-1 gap-3 ${compact ? '' : 'xl:grid-cols-3'}`}>
