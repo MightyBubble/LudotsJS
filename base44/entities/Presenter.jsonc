@@ -1,0 +1,230 @@
+{
+  "name": "Presenter",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "presenter_id": {
+      "type": "string",
+      "description": "\u8868\u73b0\u5b9a\u4e49\u7684\u552f\u4e00\u6807\u8bc6\uff1b\u5bf9\u5e94\u5f15\u64ce Presentation/presenters.json \u6761\u76ee\u7684 id\uff08\u5e73\u53f0\u5185\u7f6e id \u5360\u7528\uff0c\u6545\u5b58\u4e3a presenter_id\uff09"
+    },
+    "label": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "extends": {
+      "type": "string"
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "local_position": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "local_rotation": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "local_scale": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "durationSeconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "persistence": {
+          "type": "string",
+          "enum": [
+            "Scoped"
+          ]
+        }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "offset"
+      ]
+    },
+    "visibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inline": {
+          "type": "string"
+        }
+      }
+    },
+    "children": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "definition_id": {
+            "type": "string"
+          },
+          "scope_tag": {
+            "type": "string",
+            "description": "\u547d\u540d\u4f5c\u7528\u57df\u6807\u7b7e\uff1b\u5bfc\u51fa\u5230 Ludots \u540e\u7531 PresenterScopeTagRegistry \u89e3\u6790\u4e3a\u6574\u6570 ID"
+          },
+          "children_mode": {
+            "type": "string",
+            "enum": [
+              "inherit",
+              "override"
+            ],
+            "default": "inherit"
+          },
+          "overrides": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "transform": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "local_position": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "local_rotation": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "local_scale": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                }
+              },
+              "params": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "runtime_behaviors": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "definition_id"
+        ]
+      }
+    },
+    "behaviors": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "paramDefaults": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "paramKey": {
+            "type": "string"
+          },
+          "lane": {
+            "type": "string",
+            "enum": [
+              "Float",
+              "Int",
+              "Vector"
+            ]
+          },
+          "floatValue": {
+            "type": "number"
+          },
+          "intValue": {
+            "type": "integer"
+          },
+          "vectorValue": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "paramKey",
+          "lane"
+        ]
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "event": {
+            "type": "object"
+          },
+          "condition": {
+            "type": "object"
+          },
+          "command": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "presenter_id"
+  ]
+}
