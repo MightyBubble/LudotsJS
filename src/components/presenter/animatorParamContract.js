@@ -209,11 +209,11 @@ function bindingLane(binding) {
   return source === 'entityColorVector' ? 'Vector' : 'Float';
 }
 
-function collectFromPerformer(performer, supplies, scope) {
-  const paramDefaults = Array.isArray(performer?.paramDefaults)
-    ? performer.paramDefaults
-    : Array.isArray(performer?.param_defaults)
-      ? performer.param_defaults
+function collectFromPresenter(presenter, supplies, scope) {
+  const paramDefaults = Array.isArray(presenter?.paramDefaults)
+    ? presenter.paramDefaults
+    : Array.isArray(presenter?.param_defaults)
+      ? presenter.param_defaults
       : [];
   paramDefaults.forEach((paramDefault, index) => {
     addSupply(
@@ -226,7 +226,7 @@ function collectFromPerformer(performer, supplies, scope) {
     );
   });
 
-  const bindings = Array.isArray(performer?.bindings) ? performer.bindings : [];
+  const bindings = Array.isArray(presenter?.bindings) ? presenter.bindings : [];
   bindings.forEach((binding, index) => {
     addSupply(
       supplies,
@@ -238,7 +238,7 @@ function collectFromPerformer(performer, supplies, scope) {
     );
   });
 
-  const behaviors = Array.isArray(performer?.behaviors) ? performer.behaviors : [];
+  const behaviors = Array.isArray(presenter?.behaviors) ? presenter.behaviors : [];
   behaviors.forEach((behavior, index) => {
     const slot = behavior?.slot || `behavior[${index}]`;
     const activeByDefault = behavior?.activeByDefault !== false;
@@ -277,7 +277,7 @@ function collectFromPerformer(performer, supplies, scope) {
     }
   });
 
-  const rules = Array.isArray(performer?.rules) ? performer.rules : [];
+  const rules = Array.isArray(presenter?.rules) ? presenter.rules : [];
   rules.forEach((rule, index) => {
     const command = rule?.command || {};
     const kind = command.kind || command.commandKind || command.command_kind;
@@ -294,29 +294,29 @@ function collectFromPerformer(performer, supplies, scope) {
   });
 }
 
-export function collectPerformerParamSupplies(performer, performers = []) {
-  const performerById = new Map(
-    performers
-      .filter(item => item?.performer_id)
-      .map(item => [item.performer_id, item]),
+export function collectPresenterParamSupplies(presenter, presenters = []) {
+  const presenterById = new Map(
+    presenters
+      .filter(item => item?.presenter_id)
+      .map(item => [item.presenter_id, item]),
   );
   const supplies = [];
   const visited = new Set();
 
   const visit = (item, scope) => {
     if (!item) return;
-    const id = item.performer_id || scope;
+    const id = item.presenter_id || scope;
     if (visited.has(id)) return;
     visited.add(id);
 
     if (item.extends) {
-      visit(performerById.get(item.extends), `extends ${item.extends}`);
+      visit(presenterById.get(item.extends), `extends ${item.extends}`);
     }
 
-    collectFromPerformer(item, supplies, scope);
+    collectFromPresenter(item, supplies, scope);
   };
 
-  visit(performer, 'current');
+  visit(presenter, 'current');
   return supplies;
 }
 
