@@ -101,7 +101,7 @@ const PROVISIONAL_ROWS = [
   maybe('Presentation/material_assets.json', '表现', 'PresentationMaterialAsset', 'PresentationRenderAssetEditor', '待核实'),
   maybe('Presentation/mesh_assets.json', '表现', 'PresentationMeshAsset', 'PresentationRenderAssetEditor', '待核实'),
   maybe('Presentation/text_tokens.json', '表现', 'PresentationTextToken', 'PresentationTextEditor', '待核实'),
-  maybe('Presentation/presenters.json', '表现', 'Performer、UIItemPresentationProfile', 'PerformerEditor', '待核实'),
+  maybe('Presentation/presenters.json', '表现', 'Presenter、UIItemPresentationProfile', 'PresenterEditor', '待核实'),
   maybe('Presentation/image_assets.json', '表现', 'Asset', 'PresentationHostResourceEditor', '待核实'),
   maybe('Presentation/text_locales.json', '表现', 'UserContentTranslation', '（无）', '待核实'),
   maybe('Presentation/particle_vfx.json', '表现', 'PresentationEffectAsset', '（无）', '待核实'),
