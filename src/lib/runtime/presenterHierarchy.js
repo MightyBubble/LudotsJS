@@ -1,4 +1,4 @@
-import { resolvePresenterChildren, usesInstanceChildren } from './presenterComposition';
+import { resolvePresenterChildren, usesInstanceChildren } from './presenterComposition.js';
 
 const indexMap = records => new Map(records.map(item => [item.presenter_id, item]));
 
