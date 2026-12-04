@@ -40,25 +40,34 @@ export const MAX_PHASE_GRAPH_STEPS = 24;
 /** C# GasConstants.EFFECT_PHASE_LISTENER_CAPACITY。 */
 export const MAX_PHASE_LISTENERS = 8;
 
-// 块与预设的对应（C# Compile 的逐块检查）。targetQuery / targetFilter / targetDispatch / revealArea
-// 在 C# 装载器里不绑预设：带不带只由作者决定（revealArea 只查 lifetime）。
+// 块与预设的对应（PRD「Effect 配置结构详解」3.3）。目标三件套属于 Search / PeriodicSearch，revealArea 属于 RevealArea；
+// 其余块一预设一块。C# 装载器只对后六个逐块检查，前四个在引擎里不绑预设，JS 按最终效果先拦（引擎侧要同步）。
 const BLOCK_PRESETS = Object.freeze({
-  displacement: 'Displacement',
-  relation: 'Relation',
-  progression: 'CompleteProgression',
-  projectile: 'LaunchProjectile',
-  unitCreation: 'CreateUnit',
-  submitOrderFromBlackboard: 'SubmitOrderFromBlackboard',
+  targetQuery: ['Search', 'PeriodicSearch'],
+  targetFilter: ['Search', 'PeriodicSearch'],
+  targetDispatch: ['Search', 'PeriodicSearch'],
+  revealArea: ['RevealArea'],
+  displacement: ['Displacement'],
+  relation: ['Relation'],
+  progression: ['CompleteProgression'],
+  projectile: ['LaunchProjectile'],
+  unitCreation: ['CreateUnit'],
+  submitOrderFromBlackboard: ['SubmitOrderFromBlackboard'],
 });
-const PRESET_BLOCKS = Object.freeze(Object.fromEntries(Object.entries(BLOCK_PRESETS).map(([block, preset]) => [preset, block])));
-
+// 预设必须带的块：上面的对应里去掉可选的 targetFilter（Search / PeriodicSearch 要同时带 targetQuery 和 targetDispatch）。
+const PRESET_REQUIRED_BLOCKS = Object.freeze(
+  Object.entries(BLOCK_PRESETS).filter(([block]) => block !== 'targetFilter')
+    .flatMap(([block, presets]) => presets.map((preset) => [preset, block]))
+    .reduce((all, [preset, block]) => { (all[preset] ||= []).push(block); return all; }, {}),
+);
 // 每个形状哪些尺寸必填且 > 0、哪些只需 ≥ 0（Ring 的内半径允许 0）、哪些不能填（C# CompileBuiltinSpatialQuery）。
+// origin 只对圆和圆环起作用（C# TargetResolverFanOutHelper.ResolveTargets：扇形 / 直线 / 矩形以施放原点为基准），其它形状不能填。
 const SPATIAL_SHAPE_RULES = Object.freeze({
   Circle: { positive: ['radius'], nonNegative: [], absent: ['innerRadius', 'halfAngle', 'halfWidth', 'halfHeight', 'rotation', 'length'] },
   Ring: { positive: ['radius'], nonNegative: ['innerRadius'], absent: ['halfAngle', 'halfWidth', 'halfHeight', 'rotation', 'length'] },
-  Cone: { positive: ['radius', 'halfAngle'], nonNegative: [], absent: ['innerRadius', 'halfWidth', 'halfHeight', 'rotation', 'length'] },
-  Rectangle: { positive: ['halfWidth', 'halfHeight'], nonNegative: [], absent: ['radius', 'innerRadius', 'halfAngle', 'length'] },
-  Line: { positive: ['length', 'halfWidth'], nonNegative: [], absent: ['radius', 'innerRadius', 'halfAngle', 'halfHeight', 'rotation'] },
+  Cone: { positive: ['radius', 'halfAngle'], nonNegative: [], absent: ['origin', 'innerRadius', 'halfWidth', 'halfHeight', 'rotation', 'length'] },
+  Rectangle: { positive: ['halfWidth', 'halfHeight'], nonNegative: [], absent: ['origin', 'radius', 'innerRadius', 'halfAngle', 'length'] },
+  Line: { positive: ['length', 'halfWidth'], nonNegative: [], absent: ['origin', 'radius', 'innerRadius', 'halfAngle', 'halfHeight', 'rotation'] },
 });
 const SPATIAL_DIMENSIONS = ['radius', 'innerRadius', 'halfAngle', 'halfWidth', 'halfHeight', 'rotation', 'length'];
 /** C# StoredTargetKeysConfig 的五个黑板键。 */
@@ -103,6 +112,16 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
   const rejectFalse = (value, path) => {
     if (value === false) bad(path, `${path}=false 必须省略（不写就是 false）`, '取消勾选（编辑器会把键删掉），或显式写 true');
   };
+  // 可选的引用字段：不写或 null = 没有。写了空字符串拦下——投射物的三个效果字段引擎直接拒收，其余字段引擎当作没填；
+  // 留空统一只有「不写键」一种写法。返回 true 表示有值，可以接着查存在性。
+  const optionalRef = (value, path) => {
+    if (!present(value)) return false;
+    if (!isNonEmptyString(value)) {
+      bad(path, `${path} 不要写空字符串：没有就删掉这个键`, '删掉这个键，或填一个有效的值');
+      return false;
+    }
+    return true;
+  };
   const knownEffect = (value, path) => { if (effectIds && !effectIds.has(value)) bad(path, `${path} 引用了不存在的效果「${value}」`, '选择现有的 Effect'); };
   const knownGraph = (value, path) => { if (graphIds && !graphIds.has(value)) bad(path, `${path} 引用了不存在的动作图「${value}」`, '选择现有 ActionGraph'); };
   const blockObject = (value, block) => {
@@ -127,17 +146,16 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
     }
   }
 
-  // ── 块与预设的对应（C# Compile 的逐块检查；反向是「对应预设必须带这个块」）──
+  // ── 块与预设的对应（反向是「对应预设必须带这个块」）──
   const presetType = template.presetType;
-  Object.entries(BLOCK_PRESETS).forEach(([block, requiredPreset]) => {
-    if (present(template[block]) && presetType !== requiredPreset) {
-      bad(block, `${block} 块只能用在 ${requiredPreset} 预设上（当前 presetType：${presetType || '未设置'}）`, `把 presetType 改成 ${requiredPreset}，或删掉 ${block} 块`);
+  Object.entries(BLOCK_PRESETS).forEach(([block, presets]) => {
+    if (present(template[block]) && !presets.includes(presetType)) {
+      bad(block, `${block} 块只能用在 ${presets.join(' / ')} 预设上（当前 presetType：${presetType || '未设置'}）`, `把 presetType 改成 ${presets.join(' / ')}，或删掉 ${block} 块`);
     }
   });
-  const requiredBlock = PRESET_BLOCKS[presetType];
-  if (requiredBlock && !present(template[requiredBlock])) {
-    bad(requiredBlock, `${presetType} 预设必须带 ${requiredBlock} 块`, '补上这个预设对应的块');
-  }
+  (PRESET_REQUIRED_BLOCKS[presetType] || []).forEach((block) => {
+    if (!present(template[block])) bad(block, `${presetType} 预设必须带 ${block} 块`, '补上这个预设对应的块');
+  });
 
   // ── targetQuery（C# CompileTargetQuery / CompileBuiltinSpatialQuery / ParseSpatialQueryOrigin）──
   const targetQuery = blockObject(template.targetQuery, 'targetQuery');
@@ -192,9 +210,10 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
   // ── targetDispatch（C# CompileTargetDispatch）──
   const targetDispatch = blockObject(template.targetDispatch, 'targetDispatch');
   if (targetDispatch) {
-    if (isNonEmptyString(targetDispatch.payloadEffect)) knownEffect(targetDispatch.payloadEffect, 'targetDispatch.payloadEffect');
+    if (optionalRef(targetDispatch.payloadEffect, 'targetDispatch.payloadEffect')) knownEffect(targetDispatch.payloadEffect, 'targetDispatch.payloadEffect');
+    const hasPreset = optionalRef(targetDispatch.preset, 'targetDispatch.preset');
     const mapping = blockObject(targetDispatch.contextMapping, 'targetDispatch.contextMapping');
-    if (isNonEmptyString(targetDispatch.preset) && mapping) {
+    if (hasPreset && mapping) {
       bad('targetDispatch.contextMapping', 'targetDispatch 的 preset 和 contextMapping 只能二选一', '删掉 contextMapping，或删掉 preset');
     }
     if (mapping) {
@@ -212,7 +231,7 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
     // hitEffect 必填（C# 对 hitId <= 0 直接抛），impactEffect / presentationEffect 可选但写了必须存在。
     if (!isNonEmptyString(projectile.hitEffect)) bad('projectile.hitEffect', 'projectile.hitEffect 必填（每次碰撞施加的效果）', '选择现有 Effect');
     ['impactEffect', 'presentationEffect'].forEach((key) => {
-      if (isNonEmptyString(projectile[key])) knownEffect(projectile[key], `projectile.${key}`);
+      if (optionalRef(projectile[key], `projectile.${key}`)) knownEffect(projectile[key], `projectile.${key}`);
     });
     const halfWidth = 'projectile.collisionHalfWidth';
     if (requireInt(projectile.collisionHalfWidth, halfWidth) && projectile.collisionHalfWidth <= 0) bad(halfWidth, 'projectile.collisionHalfWidth 必须 > 0', '填正整数');
@@ -220,9 +239,17 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
     rejectFalse(projectile.collisionExcludeSource, 'projectile.collisionExcludeSource');
     const hits = 'projectile.maxHitCount';
     if (requireInt(projectile.maxHitCount, hits) && (projectile.maxHitCount <= 0 || projectile.maxHitCount > MAX_PROJECTILE_HITS)) {
-      bad(hits, `projectile.maxHitCount 必须在 1..${MAX_PROJECTILE_HITS}`, '填 1 到 32 之间的整数');
+      bad(hits, `projectile.maxHitCount 必须在 1..${MAX_PROJECTILE_HITS}`, `填 1 到 ${MAX_PROJECTILE_HITS} 之间的整数`);
     }
-    ['speed', 'range', 'arcHeight'].forEach((field) => requireInt(projectile[field], `projectile.${field}`));
+    // DestroyOnFirstHit 下投射物第一次命中就消失（C# ProjectileRuntimeSystem.TryResolveTravelHits），命中上限再大也不生效。
+    if (projectile.impactPolicy === 'DestroyOnFirstHit' && isInt(projectile.maxHitCount) && projectile.maxHitCount > 1) {
+      bad(hits, 'impactPolicy=DestroyOnFirstHit 时 projectile.maxHitCount 只能是 1：第一次命中投射物就消失，上限再大也不生效', '把 maxHitCount 改成 1，或把 impactPolicy 改成 ContinueOnHit');
+    }
+    // speed、range 必须 > 0：运行期速度或射程 ≤ 0 的投射物一出生就被销毁，这种配置没有意义。arcHeight 为 0 是直线。
+    [['speed', 1, '> 0', '填正整数（厘米 / 秒）'], ['range', 1, '> 0', '填正整数（厘米）'], ['arcHeight', 0, '≥ 0', '填 0（直线）或正整数']].forEach(([field, minimum, sign, fix]) => {
+      const path = `projectile.${field}`;
+      if (requireInt(projectile[field], path) && projectile[field] < minimum) bad(path, `${path} 必须 ${sign}`, fix);
+    });
   }
 
   // ── unitCreation（C# CompileUnitCreation / ParseUnitCreationPlacementPattern / ParseUnitCreationFacingPattern）──
@@ -231,7 +258,7 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
     const hasUnitType = isNonEmptyString(unitCreation.unitType);
     const hasTemplateId = isNonEmptyString(unitCreation.templateId);
     if (hasUnitType === hasTemplateId) bad('unitCreation', 'unitCreation 必须且只能填 unitType、templateId 之一', '二选一：删掉一个，或补上缺的那个');
-    if (isNonEmptyString(unitCreation.onSpawnEffect)) knownEffect(unitCreation.onSpawnEffect, 'unitCreation.onSpawnEffect');
+    if (optionalRef(unitCreation.onSpawnEffect, 'unitCreation.onSpawnEffect')) knownEffect(unitCreation.onSpawnEffect, 'unitCreation.onSpawnEffect');
     if (requireEnum(unitCreation.placementPattern, 'unitCreation.placementPattern', UNIT_PLACEMENT_PATTERNS)) {
       if (unitCreation.placementPattern === 'Scatter') {
         ['facingPattern', 'placementRadiusCm', 'placementStartAngleDeg'].forEach((field) => forbid(unitCreation[field], `unitCreation.${field}`, 'placementPattern=Scatter'));
@@ -373,7 +400,7 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
         if (key !== 'pre' && key !== 'post' && key !== 'skipMain') bad(`${path}.${key}`, 'phaseGraphs 的值里只能有 pre / post / skipMain', '删掉这个键');
       });
       ['pre', 'post'].forEach((slot) => {
-        if (!isNonEmptyString(config[slot])) return;
+        if (!optionalRef(config[slot], `${path}.${slot}`)) return;
         knownGraph(config[slot], `${path}.${slot}`);
         steps += 1;
       });
@@ -411,8 +438,8 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
       } else if (filledText(item.eventTag)) {
         forbid(item.eventTag, `${path}.eventTag`, 'action 不含 Event');
       }
-      if (isNonEmptyString(item.listenEffectId)) knownEffect(item.listenEffectId, `${path}.listenEffectId`);
       // listenTag 和 listenEffectId 并填时引擎按「两者都命中」处理（PhaseListenerMatcher 是 AND），装载不拒绝，这里也不拦。
+      if (optionalRef(item.listenEffectId, `${path}.listenEffectId`)) knownEffect(item.listenEffectId, `${path}.listenEffectId`);
       if (present(item.priority) && !isInt(item.priority)) bad(`${path}.priority`, 'priority 必须是整数', '填写整数');
     });
   }
