@@ -11,7 +11,8 @@ export const EFFECT_PRESETS = {
   InstantDamage: { components: ['WritesParams'], fields: ['writes'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('ApplyModifiers') } },
   Heal: { components: ['WritesParams'], fields: ['writes'], allowedLifetimes: ['Instant'], handlers: { OnApply: builtin('ApplyModifiers') } },
   // 增益至少要有一样实质内容：持续的通道贡献（modifier_refs）或提交时的写入（writes）。
-  Buff: { components: ['ModifierParams', 'WritesParams', 'DurationParams'], fields: ['duration'], anyOf: [['modifier_refs', 'writes']], optionalFields: ['writes'], allowedLifetimes: ['After', 'Infinite'], handlers: { OnApply: builtin('ApplyModifiers') } },
+  // duration 只在 After 时必填（afterFields）：Infinite 的增益没有周期、用默认时钟时不带 duration 块。
+  Buff: { components: ['ModifierParams', 'WritesParams', 'DurationParams'], fields: [], afterFields: ['duration'], anyOf: [['modifier_refs', 'writes']], optionalFields: ['writes', 'duration'], allowedLifetimes: ['After', 'Infinite'], handlers: { OnApply: builtin('ApplyModifiers') } },
   DoT: { components: ['WritesParams', 'DurationParams'], fields: ['writes', 'duration'], allowedLifetimes: ['After'], handlers: { OnApply: builtin('ApplyModifiers'), OnPeriod: builtin('ApplyModifiers') } },
   HoT: { components: ['WritesParams', 'DurationParams'], fields: ['writes', 'duration'], allowedLifetimes: ['After'], handlers: { OnApply: builtin('ApplyModifiers'), OnPeriod: builtin('ApplyModifiers') } },
   Search: { components: ['TargetQueryParams', 'TargetDispatchParams'], fields: ['targetQuery', 'targetDispatch'], optionalFields: ['targetFilter'], allowedLifetimes: ['Instant'], handlers: { OnResolve: builtin('SpatialQuery'), OnApply: builtin('DispatchPayload') } },
@@ -49,7 +50,8 @@ const MANAGED_FIELDS = ['writes', 'modifier_refs', 'duration', 'targetQuery', 't
 
 export function presetPatch(draft, presetType, constants = []) {
   const def = getEffectPresetDefinition(presetType, constants);
-  const allowed = new Set([...(def.fields || []), ...(def.optionalFields || [])]);
+  // 必需的块：预设固有的，加上只在 After 时必需的（afterFields）。afterFields 的块要同时列进 optionalFields，换个生命周期才不会被清掉。
+  const allowed = new Set([...(def.fields || []), ...(def.afterFields || []), ...(def.optionalFields || [])]);
   const reservedByPreset = {
     ApplyForce2D: ['_ep.forceXTargetAttrId', '_ep.forceYTargetAttrId'],
     Exchange: ['_ep.exchangeOperationId'],
@@ -61,7 +63,13 @@ export function presetPatch(draft, presetType, constants = []) {
   const patch = { presetType, configParams, lifetime: def.allowedLifetimes.includes(draft.lifetime) ? draft.lifetime : def.allowedLifetimes[0] };
   const isList = (key) => key === 'writes' || key === 'modifier_refs';
   MANAGED_FIELDS.forEach(key => { if (!allowed.has(key)) patch[key] = isList(key) ? [] : null; });
-  (def.fields || []).forEach(key => { if (draft[key] == null) patch[key] = isList(key) ? [] : {}; });
+  [...(def.fields || []), ...(patch.lifetime === 'After' ? def.afterFields || [] : [])].forEach(key => { if (draft[key] == null) patch[key] = isList(key) ? [] : {}; });
   if (patch.lifetime === 'Instant') Object.assign(patch, { expireCondition: null, stack: null, phaseListeners: [] });
   return patch;
+}
+
+/** 预设在给定生命周期下必须带的块：预设固有的，加上只在 After 时必需的。 */
+export function requiredPresetFields(presetType, lifetime, constants = []) {
+  const def = getEffectPresetDefinition(presetType, constants);
+  return [...(def.fields || []), ...(lifetime === 'After' ? def.afterFields || [] : [])];
 }
