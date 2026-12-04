@@ -4,8 +4,8 @@
  * 编辑器保存（components/ludots/validation.js）、导出（lib/runtime/gasRuntimeExport.js）和
  * 运行时施加（lib/gas/effectRuntime.js 的 validateEffectTemplate）共用这一份，保证三处同判。
  *
- * 引用存在性只查 JS 有登记表的三类：效果（refs.effects）、动作图（refs.actionGraphs）、标签（refs.tags）。
- * 其余引用（关系过滤表达式、实体模板、关系类型、黑板键、指令类型、雾层、作用域、分发预设、图程序编号、层）
+ * 引用存在性只查 JS 有登记表的四类：效果（refs.effects）、动作图（refs.actionGraphs）、标签（refs.tags）、分发预设（refs.dispatchPresets，名字数组）。
+ * 其余引用（关系类型、实体模板、关系类型、黑板键、指令类型、雾层、作用域、图程序编号、层）
  * JS 没有登记表，只查非空字符串形状，存在性留给引擎装载期。
  */
 import { issue } from './errors.js';
@@ -87,6 +87,7 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
   const effectIds = Array.isArray(refs.effects) ? new Set(refs.effects.map((record) => record?.effect_id)) : null;
   const graphIds = Array.isArray(refs.actionGraphs) ? new Set(refs.actionGraphs.map((record) => record?.action_id)) : null;
   const tagIds = Array.isArray(refs.tags) ? new Set(refs.tags.map((record) => record?.full_path)) : null;
+  const dispatchPresets = Array.isArray(refs.dispatchPresets) ? new Set(refs.dispatchPresets) : null;
 
   const requireString = (value, path) => {
     if (!isNonEmptyString(value)) { bad(path, `${path} 必填`, '填写非空字符串'); return false; }
@@ -212,6 +213,9 @@ export function validateEffectTemplateBlocks(template, refs = {}) {
   if (targetDispatch) {
     if (optionalRef(targetDispatch.payloadEffect, 'targetDispatch.payloadEffect')) knownEffect(targetDispatch.payloadEffect, 'targetDispatch.payloadEffect');
     const hasPreset = optionalRef(targetDispatch.preset, 'targetDispatch.preset');
+    if (hasPreset && dispatchPresets && !dispatchPresets.has(targetDispatch.preset)) {
+      bad('targetDispatch.preset', `targetDispatch.preset 引用了不存在的分发预设「${targetDispatch.preset}」`, '从分发预设表里选一个，或改用 contextMapping 自己写映射');
+    }
     const mapping = blockObject(targetDispatch.contextMapping, 'targetDispatch.contextMapping');
     if (hasPreset && mapping) {
       bad('targetDispatch.contextMapping', 'targetDispatch 的 preset 和 contextMapping 只能二选一', '删掉 contextMapping，或删掉 preset');
