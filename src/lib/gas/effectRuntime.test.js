@@ -121,7 +121,7 @@ test('EffectRuntime：Instant 写入、After 持续 Buff 叠层与到期自动�
   // 持续 3 拍 = 参与 3 次结算（施加当拍算第 1 次，和 C# 一样：施加当拍就聚合）
   pipeline.step(1);
   assert.equal(readCurrent(world, hero, atk), 160, '第 3 拍结算时还在');
-  assert.equal(runtime.listActiveEffects(hero)[0].remainingTicks, 0);
+  assert.equal(runtime.listActiveEffects(hero)[0].remainingTicks, 1, '剩余拍数 = 距到期还有几拍（和 C# 的 RemainingTicks 同一个数）：下一次结算到期');
   // 第 4 次结算到期卸载
   pipeline.step(1);
   assert.equal(runtime.listActiveEffects(hero).length, 0);
@@ -155,6 +155,7 @@ test('叠层：三个时长策略各自怎么变，RemoveOldest 在满层时换�
   runtime.applyEffect(hero, { id: 'Keep', lifetime: 'After', duration: twoTicks, stack: { limit: 2, policy: 'KeepDuration', overflowPolicy: 'RejectNew' } });
   runtime.tickEffects(1);
   runtime.applyEffect(hero, { id: 'Keep', lifetime: 'After', duration: twoTicks, stack: { limit: 2, policy: 'KeepDuration', overflowPolicy: 'RejectNew' } });
+  runtime.tickEffects(1);
   assert.equal(active().remainingTicks, 1, 'KeepDuration：叠层不动剩余时间');
 });
 
