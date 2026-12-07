@@ -10,7 +10,7 @@ import { runGasSandbox, configKeysOfGraph } from "@/lib/runtime/gasSandbox";
 
 const q = (key, fn) => ({ queryKey: [key], queryFn: fn, initialData: [] });
 const newKey = () => Math.random().toString(36).slice(2, 9);
-const RESULT_LABEL = { accepted: "已施加", rejected: "被拒绝", instant: "即时执行" };
+const RESULT_LABEL = { accepted: "已施加", rejected: "被拒绝", instant: "即时执行", expired: "已施加，当拍到期" };
 
 /** 一条施加意图里作者可以填的配置参数：效果填它声明的，修饰器填它幅度图里读到的。 */
 function configKeysFor(row, records) {
