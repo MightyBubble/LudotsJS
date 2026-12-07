@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { BookOpen, ChevronDown, ChevronRight, AlertTriangle } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, ChevronRight, AlertTriangle } from "lucide-react";
 
 const modules = [
   {
@@ -493,16 +493,65 @@ function ModuleSection({ module }) {
   );
 }
 
+// 两个子页：「配置结构 PRD」内嵌 public/docs/prd.html（构建产物，随 PRD 仓库重新生成替换），
+// 「架构设计备忘」是本文件里的 modules 折叠文档。地址参数 ?tab=prd|notes&anchor=e-Effect 可直达子页和实体。
+const TABS = [
+  { id: 'prd', label: '配置结构 PRD' },
+  { id: 'notes', label: '架构设计备忘' },
+];
+
+function readParams() {
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get('tab');
+  const anchor = params.get('anchor');
+  return {
+    tab: TABS.some((item) => item.id === tab) ? tab : 'prd',
+    anchor: anchor ? String(anchor).replace(/[^\w.-]/g, '') : '',
+  };
+}
+
 export default function DesignDocPage() {
+  const [{ tab, anchor }, setTabState] = useState(readParams);
+  const switchTab = (next) => {
+    setTabState((current) => ({ ...current, tab: next }));
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', next);
+      window.history.replaceState(null, '', url);
+    } catch { /* 地址改不了不影响切换 */ }
+  };
   return (
     <div className="h-full flex flex-col overflow-hidden bg-[#0D0F14] text-[#e5e5e5]">
-      <div className="flex-1 overflow-auto p-4">
-        <div className="max-w-4xl mx-auto space-y-2">
-          {modules.map(module => (
-            <ModuleSection key={module.id} module={module} />
-          ))}
-        </div>
+      <div className="flex items-center gap-1 px-3 pt-2 border-b border-[#2A2E37] flex-shrink-0">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            onClick={() => switchTab(item.id)}
+            className={`px-3 py-1.5 text-xs rounded-t border border-b-0 transition-colors ${tab === item.id ? 'border-[#2A2E37] bg-[#15171C] text-[#E2D8B3] font-semibold' : 'border-transparent text-gray-400 hover:text-gray-200'}`}
+          >
+            {item.label}
+          </button>
+        ))}
+        {tab === 'prd' && (
+          <span className="ml-auto pr-2 text-[11px] text-gray-500">全文搜索 / 翻页在页面内左栏；连续阅读按钮切整篇滚动</span>
+        )}
       </div>
+      {tab === 'prd' ? (
+        <iframe
+          key={anchor}
+          title="LudotsJS 配置结构 PRD"
+          src={`/docs/prd.html${anchor ? `#e-${anchor}` : ''}`}
+          className="flex-1 w-full border-0 bg-[#0f1115]"
+        />
+      ) : (
+        <div className="flex-1 overflow-auto p-4">
+          <div className="max-w-4xl mx-auto space-y-2">
+            {modules.map((module) => (
+              <ModuleSection key={module.id} module={module} />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
