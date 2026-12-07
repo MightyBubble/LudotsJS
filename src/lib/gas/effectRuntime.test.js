@@ -106,7 +106,7 @@ test('EffectRuntime：Instant 写入、After 持续 Buff 叠层与到期自动�
   };
   runtime.applyEffect(hero, buff);
   runtime.applyEffect(hero, buff);
-  pipeline.step(1); // 剩 2 拍
+  pipeline.step(1); // 施加当拍的结算：剩 2 拍
   assert.equal(readCurrent(world, hero, atk), 140);
   assert.equal(runtime.listActiveEffects(hero)[0].stacks, 2);
 
@@ -118,7 +118,11 @@ test('EffectRuntime：Instant 写入、After 持续 Buff 叠层与到期自动�
   assert.equal(runtime.listActiveEffects(hero)[0].stacks, 3);
   assert.equal(readCurrent(world, hero, atk), 160);
 
-  // 下一拍到期卸载
+  // 持续 3 拍 = 参与 3 次结算（施加当拍算第 1 次，和 C# 一样：施加当拍就聚合）
+  pipeline.step(1);
+  assert.equal(readCurrent(world, hero, atk), 160, '第 3 拍结算时还在');
+  assert.equal(runtime.listActiveEffects(hero)[0].remainingTicks, 0);
+  // 第 4 次结算到期卸载
   pipeline.step(1);
   assert.equal(runtime.listActiveEffects(hero).length, 0);
   assert.equal(readCurrent(world, hero, atk), 100);
@@ -169,21 +173,27 @@ test('EffectRuntime：周期扣血 + 授予标签（不死标签保底 1 血，�
   runtime.applyEffect(hero, undying);
   assert.equal(readTagCount(world, hero, undyingTagId), 2);
 
-  // 挂每 1 拍扣 60 血的持续流血（持续 3 拍）
+  // 挂每 1 拍扣 60 血的持续流血（持续 3 拍）：施加当拍就先扣一次
   runtime.applyEffect(hero, { id: 'Effect.Bleed', lifetime: 'After', duration: { durationTicks: 3, periodTicks: 1, clockId: 'FixedFrame' }, writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: -60 } }] });
+  assert.equal(readCurrent(world, hero, hp), 1, '施加当拍先扣一次：50 − 60，不死钳制到 1');
 
   pipeline.step(1);
   assert.equal(readCurrent(world, hero, hp), 1, '带不死标签，保底 1 血');
 
   pipeline.step(1);
   assert.equal(readCurrent(world, hero, hp), 1);
+  assert.equal(readTagCount(world, hero, undyingTagId), 2, '不死标签持续 2 拍：施加当拍算第 1 次，这时还参与了一次结算');
+
+  pipeline.step(1);
   assert.equal(readTagCount(world, hero, undyingTagId), 0, '不死标签到期，两层一起回退');
+  assert.equal(readCurrent(world, hero, hp), 1, '到期那一拍先执行流血的周期 writes（仍被钳到 1），不死效果再到期');
 
   pipeline.step(1);
   assert.equal(readCurrent(world, hero, hp), 0, '不死标签已消失，流血把血扣到 0');
+  assert.equal(runtime.listActiveEffects(hero).length, 0, '流血持续 3 拍后到期：施加当拍 + 3 个周期拍，共写入 4 次');
 });
 
-test('授予标签的三种公式与到期条件：标签没了效果就到期，Effective 看下级', () => {
+test('授予标签的三种公式与到期条件：标签没了效果就到期，Effective 只看标签自己', () => {
   const attackDef = { mode: 'Computed', channels: STANDARD_CHANNELS, calcGraph: STANDARD_STAT_GRAPH_ID };
   const schema = compileDefinitions({ Attack: attackDef }, CORE_GRAPHS, { tags: ['Status.Slow', 'Status.Stun', 'Status.Root', 'Status'] });
   const world = createWorld(schema, 4);
@@ -220,14 +230,21 @@ test('授予标签的三种公式与到期条件：标签没了效果就到期�
   runtime.applyEffect(hero, infinite('LinearPlusBase', { stack: { limit: 2, policy: 'KeepDuration', overflowPolicy: 'RejectNew' }, grantedTags: [{ tag: 'Status.Stun', formula: 'LinearPlusBase', amount: 3, base: 1 }] }));
   assert.equal(count('Status.Stun'), 4, 'LinearPlusBase：base + 层数 × amount');
 
-  // Effective：自身或任一下级有计数都算存在
+  // Effective 和 Raw 一样只看标签自己的计数，不把下级算进来（和 C# TagOps.HasTag 一致）
   const effective = runtime.applyEffect(hero, infinite('Effective', { expireCondition: { kind: 'TagPresent', tag: 'Status', sense: 'Effective' } }));
+  assert.equal(effective.expiredOnApply, true, 'Status 自己没有计数：下级 Status.Stun / Status.Slow 有计数也不算有效存在，施加当拍就到期');
+  assert.equal(ids().includes('Effective'), false);
+  setTagCount(world, hero, idOf('Status'), 1);
+  const effectiveOn = runtime.applyEffect(hero, infinite('EffectiveOn', { expireCondition: { kind: 'TagPresent', tag: 'Status', sense: 'Effective' } }));
   runtime.tickEffects(1);
-  assert.equal(ids().includes('Effective'), true, '下级 Status.Stun / Status.Slow 有计数，Status 有效存在');
-  for (const effect of runtime.listActiveEffects(hero).filter((item) => item.id !== 'Effective')) runtime.removeEffect(effect.instanceId);
+  assert.equal(runtime.listActiveEffects(hero).some((effect) => effect.instanceId === effectiveOn.instanceId), true, 'Status 自己有计数才算有效存在');
+  setTagCount(world, hero, idOf('Status'), 0);
+  runtime.tickEffects(1);
+  assert.equal(runtime.listActiveEffects(hero).some((effect) => effect.instanceId === effectiveOn.instanceId), false, '计数归零的那一拍到期');
+
+  for (const effect of runtime.listActiveEffects(hero)) runtime.removeEffect(effect.instanceId);
   runtime.tickEffects(1);
   assert.equal(count('Status.Stun'), 0, '移除时精确回退');
-  assert.equal(runtime.listActiveEffects(hero).some((effect) => effect.instanceId === effective.instanceId), false, '下级都没了，Status 的有效存在也不成立');
 });
 
 
@@ -296,19 +313,40 @@ test('同拍先后与新的失败关闭：周期 writes 先于到期检查；除
   const root = schema.tags.ids.get('Status.Root');
   const codeOf = (fn) => failure(fn).code;
 
-  // 到期条件不成立的那一拍，到期的周期 writes 照样先执行（与 C# EffectLifetimeSystem 同序）
+  // 施加当拍就写一次；到期条件从施加当拍起检查：条件在施加后立刻失效的，当拍结算就到期（没有周期写入）
   setTagCount(world, hero, root, 1);
-  runtime.applyEffect(hero, { id: 'Guard', lifetime: 'Infinite', duration: { durationTicks: 0, periodTicks: 1, clockId: 'FixedFrame' }, expireCondition: { kind: 'TagPresent', tag: 'Status.Root', sense: 'Raw' }, writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: 10 } }] });
+  const guard = { id: 'Guard', lifetime: 'Infinite', duration: { durationTicks: 0, periodTicks: 1, clockId: 'FixedFrame' }, expireCondition: { kind: 'TagPresent', tag: 'Status.Root', sense: 'Raw' }, writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: 10 } }] };
+  runtime.applyEffect(hero, guard);
+  assert.equal(readCurrent(world, hero, hp), 110, '施加当拍执行一次 writes');
   setTagCount(world, hero, root, 0);
   runtime.tickEffects(1);
-  assert.equal(readCurrent(world, hero, hp), 110, '条件失效的那一拍先执行周期 writes');
+  assert.equal(readCurrent(world, hero, hp), 110, '施加当拍的结算没有周期写入：第一个周期拍在施加拍 + 1');
+  assert.equal(runtime.listActiveEffects(hero).length, 0, '条件已不成立：到期');
+
+  // 条件在周期拍失效：那一拍的周期 writes 照样先执行，再到期（与 C# EffectLifetimeSystem 同序）
+  setTagCount(world, hero, root, 1);
+  runtime.applyEffect(hero, guard);
+  runtime.tickEffects(1);
+  assert.equal(readCurrent(world, hero, hp), 120, '施加当拍 +10');
+  setTagCount(world, hero, root, 0);
+  runtime.tickEffects(1);
+  assert.equal(readCurrent(world, hero, hp), 130, '条件失效的那一拍也是周期拍：先执行周期 writes，再到期');
   assert.equal(runtime.listActiveEffects(hero).length, 0, '然后到期');
 
   // 时长到点的最后一拍如果也是周期拍：先执行最后一次 writes，再到期
   runtime.applyEffect(hero, { id: 'Bleed', lifetime: 'After', duration: { durationTicks: 3, periodTicks: 3, clockId: 'FixedFrame' }, writes: [{ attribute: 'Health', op: 'AddCurrent', source: { const: -30 } }] });
+  assert.equal(readCurrent(world, hero, hp), 100, '施加当拍扣 30');
   runtime.tickEffects(3);
-  assert.equal(readCurrent(world, hero, hp), 80, '到期那一拍的周期 writes 执行了');
+  assert.equal(readCurrent(world, hero, hp), 100, '持续 3 拍、每 3 拍一跳：中间三拍没有周期拍');
+  assert.equal(runtime.listActiveEffects(hero).length, 1, '持续 3 拍 = 参与 3 次结算，这时还没到期');
+  runtime.tickEffects(1);
+  assert.equal(readCurrent(world, hero, hp), 70, '到期那一拍的周期 writes 执行了（施加当拍 + 到期拍，共 2 次）');
   assert.equal(runtime.listActiveEffects(hero).length, 0);
+
+  // 施加时到期条件就不成立：当拍那次 writes 照样执行，然后立刻到期回退
+  assert.deepEqual(runtime.applyEffect(hero, guard), { instanceId: 4, accepted: true, expiredOnApply: true });
+  assert.equal(readCurrent(world, hero, hp), 80, '施加当拍那次 writes 照样执行');
+  assert.equal(runtime.listActiveEffects(hero).length, 0, '随即到期');
 
   // Instant 没有叠层：读 LoadEffectStack 的幅度图拦下
   assert.equal(codeOf(() => runtime.applyEffect(hero, { id: 'X', lifetime: 'Instant', writes: [{ attribute: 'Health', op: 'AddCurrent', source: { graph: 'Mod.Graph.PerStack' } }] })), 'GAS.EFFECT.ERR.StackOnInstant');
