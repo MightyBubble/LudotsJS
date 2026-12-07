@@ -7,7 +7,7 @@
       "type": "string",
       "description": "C# EffectTemplateConfig.id\uff1b\u5e73\u53f0\u5185\u7f6e id \u5360\u7528\uff0c\u6545\u5b58\u4e3a effect_id"
     },
-    "tags": {
+    "categories": {
       "type": "array",
       "items": {
         "type": "string"
