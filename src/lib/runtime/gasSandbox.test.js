@@ -67,7 +67,7 @@ test('沙盘：施加效果、叠层被拒、单独挂修饰器、授予标签�
   assert.match(messages(byKey.retired.issues), /已停用/);
   const fury = run.activeEffects.find((effect) => effect.id === 'Effect.Fury');
   assert.equal(fury.stacks, 2);
-  assert.equal(fury.remainingTicks, 1, '走了一拍');
+  assert.equal(fury.remainingTicks, 2, '剩余拍数 = 距到期还有几拍：施加当拍结算后是 2');
   assert.deepEqual(fury.grantedTags, ['Status.Slow']);
   assert.equal(run.activeEffects.find((effect) => effect.id === 'Sandbox.Modifier.PerLevelAttack').stacks, 2);
   assert.deepEqual(run.events.map((event) => [event.tick, event.attr, event.oldVal, event.newVal, event.eventTag]), [[0, 'Health', 200, 170, 'Event.Attr.HealthChanged']]);
@@ -81,7 +81,7 @@ test('沙盘：拍数走过持续时间后效果到期，标签计数和通道�
   assert.equal(run.activeEffects.find((effect) => effect.id === 'Sandbox.Modifier.PerLevelAttack').stacks, 2, '无限期的沙盘修饰器还在');
   assert.equal(run.rows.find((row) => row.attribute_id === 'Attack').current, 103);
   const stillOn = runGasSandbox(records, { ...inputs, ticks: 2, applications: inputs.applications.filter((row) => ['fury', 'alone'].includes(row.key)) });
-  assert.equal(stillOn.activeEffects.find((effect) => effect.id === 'Effect.Fury')?.remainingTicks, 0, '推进 2 拍：2 次结算都参与了，下一次结算才到期');
+  assert.equal(stillOn.activeEffects.find((effect) => effect.id === 'Effect.Fury')?.remainingTicks, 1, '推进 2 拍：2 次结算都参与了，距到期还有 1 拍');
   assert.equal(stillOn.rows.find((row) => row.attribute_id === 'Attack').current, 118);
 });
 
