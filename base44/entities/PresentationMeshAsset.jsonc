@@ -11,8 +11,8 @@
       "type": "string",
       "enum": [
         "Primitive",
-        "Source",
-        "Procedural"
+        "Model",
+        "Billboard"
       ]
     },
     "primitive_kind": {
