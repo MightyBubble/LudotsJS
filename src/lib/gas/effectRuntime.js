@@ -378,6 +378,8 @@ export function createEffectRuntime(world) {
     if (policy === 'RefreshDuration') {
       inst.totalTicks = durationTicks;
       inst.expiresAtTick = nowTick + durationTicks;
+      // 和 C# 一样，重置后「剩余拍数」按这一拍重新起算。
+      inst.asOfTick = Math.max(inst.asOfTick, nowTick);
     } else if (policy === 'AddDuration') {
       inst.totalTicks += durationTicks;
       inst.expiresAtTick += durationTicks;
@@ -456,6 +458,9 @@ export function createEffectRuntime(world) {
     const inst = {
       instanceId, slot, template, lifetime: template.lifetime, stacks: 1,
       totalTicks: durationTicks, expiresAtTick: nowTick + durationTicks,
+      // asOfTick：剩余拍数是「截至哪一拍」算的（最后一次结算的拍号）。剩余 = 到期拍 − asOfTick，和 C# 的
+      // RemainingTicks = max(0, ExpiresAtTick − now) 同一个数：持续 3 拍的效果，施加当拍结算后显示 3，之后 2、1。
+      asOfTick: nowTick,
       periodTicks, nextPeriodAtTick: periodTicks > 0 ? nowTick + periodTicks : Infinity,
       mountedModifiers, grants, expire,
     };
@@ -472,6 +477,7 @@ export function createEffectRuntime(world) {
     for (let step = 0; step < steps; step++) {
       const toExpire = [];
       for (const inst of active.values()) {
+        inst.asOfTick = nowTick;
         // 和 C# EffectLifetimeSystem 同序：这一拍到期的周期 writes 先执行，再做到期检查（时长到点或到期条件不成立）。
         // 施加当拍（nowTick 还等于施加拍）不会到周期拍：首次周期拍最早在施加拍 + 1。
         if (inst.periodTicks > 0 && nowTick >= inst.nextPeriodAtTick) {
@@ -498,7 +504,7 @@ export function createEffectRuntime(world) {
         lifetime: inst.lifetime,
         stacks: inst.stacks,
         totalTicks: inst.totalTicks,
-        remainingTicks: Math.max(0, inst.expiresAtTick - nowTick),
+        remainingTicks: Math.max(0, inst.expiresAtTick - inst.asOfTick),
         periodTicks: inst.periodTicks,
         nextPeriodIn: Math.max(0, inst.nextPeriodAtTick - nowTick),
         grantedTags: inst.grants.map(({ grant }) => grant.tag),
