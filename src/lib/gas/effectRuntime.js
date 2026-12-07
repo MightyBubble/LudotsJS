@@ -1,15 +1,19 @@
 /**
- * GAS Effect 生命周期运行时（挂在 bitECS + aggregator.js 之上），是 C# EffectProposalProcessingSystem 的可执行规格。
+ * GAS Effect 生命周期运行时（挂在 bitECS + aggregator.js 之上），是 C# EffectProposalProcessingSystem / EffectApplicationSystem / EffectLifetimeSystem 的可执行规格。
  *
  * 模板结构对齐 C# EffectTemplateConfig：
- * - lifetime：Instant（提交时执行一次 writes）/ After（duration.durationTicks 拍后到期）/ Infinite
+ * - lifetime：Instant（施加当拍执行一次 writes 就结束）/ After（duration.durationTicks 拍后到期）/ Infinite
  * - duration { durationTicks, periodTicks, clockId }：periodTicks > 0 的效果每个周期拍再执行一次 writes
- * - writes[] { attribute, op, source }：AddCurrent / SetCurrent / AddBase / SetBase
+ * - writes[] { attribute, op, source }：AddCurrent / SetCurrent / AddBase / SetBase。新建实例的施加当拍执行一次（带不带周期都执行），叠层合并时不执行
  * - modifiers[] { attribute, channel, eval, source }：持续的通道贡献。Snapshot 每层施加时各求值一次后固定，Live 整个实例一条、每次重算都求值
  * - stack { limit, policy, overflowPolicy }：同目标同模板合并成一条实例，limit 为 0 表示不限
  * - grantedTags[] { tag, formula, amount, base }：按叠层数给目标加标签计数，叠层变化时按差值增减，到期 / 移除时精确回退
- * - expireCondition { kind, tag, sense }：条件不再成立的那一拍到期
+ * - expireCondition { kind, tag, sense }：条件不再成立的那一拍到期；从施加当拍起每拍检查
  * - configParams { 参数名: { type: 'Float' | 'Int' | …, value } }：writes 和幅度图按参数名读数值
+ *
+ * 时间按绝对拍号算（和 C# 的 ExpiresAtTick / NextTickAtTick 同构）：施加当拍就是效果存活的第一拍，当拍的结算里就有它的通道贡献；
+ * 到期拍 = 施加拍 + durationTicks，那一拍结算时先执行到期的周期 writes，再撤掉贡献。沙盘里没有引擎的实体编号，
+ * 首次周期拍固定取 engine 可选区间 [1, periodTicks] 的最后一拍（施加拍 + periodTicks）。
  *
  * 施加前先按 C# EffectTemplateLoader 的规则校验模板，不合法直接抛 ContractError，不做任何默认。
  */
@@ -235,6 +239,8 @@ function resolveMagnitudeValue(source, configParams, path) {
 export function createEffectRuntime(world) {
   let nextInstanceId = 1;
   const active = new Map();
+  // 当前拍号。applyEffect 发生在 nowTick 这一拍的开头；tickEffects 结算 nowTick 这一拍，结算完 +1。
+  let nowTick = 0;
 
   const tagIdOf = (tag, path) => {
     const id = world.schema.tags.ids.get(tag);
@@ -287,15 +293,12 @@ export function createEffectRuntime(world) {
     }
   }
 
-  // Effective：自身或任一下级标签（路径以「tag.」开头）有计数。
-  const descendantsOf = (tag) => [tag, ...world.schema.tags.paths.filter((path) => path.startsWith(`${tag}.`))];
-  const tagPresent = (slot, tagId, sense) => {
-    if (sense === 'Raw') return readTagCount(world, slot, tagId) > 0;
-    return descendantsOf(world.schema.tags.paths[tagId]).some((path) => readTagCount(world, slot, world.schema.tags.ids.get(path)) > 0);
-  };
+  // 和 C# TagOps.HasTag 一致：Raw / Effective 都只看这个标签自己的计数，不把下级标签算进来。
+  // Effective 比 Raw 多一条「没被 disabled_if_tags 禁用」；标签规则不在这个运行时的 schema 里，所以这里两者按同一条算。
+  const tagPresent = (slot, tagId) => readTagCount(world, slot, tagId) > 0;
   const conditionHolds = (inst) => {
-    const { kind, tagId, sense } = inst.expire;
-    return kind === 'TagPresent' ? tagPresent(inst.slot, tagId, sense) : !tagPresent(inst.slot, tagId, sense);
+    const { kind, tagId } = inst.expire;
+    return kind === 'TagPresent' ? tagPresent(inst.slot, tagId) : !tagPresent(inst.slot, tagId);
   };
 
   const grantedTagIds = (template) => (template.grantedTags || []).map((grant) => ({ grant, tagId: tagIdOf(grant.tag, 'grantedTags') }));
@@ -370,14 +373,14 @@ export function createEffectRuntime(world) {
   const durationTicksOf = (template) => (template.lifetime === 'After' ? template.duration.durationTicks : Infinity);
   const periodTicksOf = (template) => template.duration?.periodTicks ?? 0;
 
-  /** 再叠一层时持续时间怎么变（C# StackPolicy）。 */
+  /** 再叠一层时持续时间怎么变（C# StackPolicy）。RefreshDuration / AddDuration 都从这一拍起算。 */
   const applyStackPolicy = (inst, policy, durationTicks) => {
     if (policy === 'RefreshDuration') {
       inst.totalTicks = durationTicks;
-      inst.remainingTicks = durationTicks;
+      inst.expiresAtTick = nowTick + durationTicks;
     } else if (policy === 'AddDuration') {
       inst.totalTicks += durationTicks;
-      inst.remainingTicks += durationTicks;
+      inst.expiresAtTick += durationTicks;
     }
     // KeepDuration：持续时间不变。
   };
@@ -397,6 +400,7 @@ export function createEffectRuntime(world) {
   /**
    * 施加效果。Instant 当场执行 writes 并返回 null；
    * 持续效果返回 { instanceId, accepted }：叠层已满且溢出策略是 RejectNew 时 accepted 为 false，这次施加什么都不改。
+   * 施加当拍到期的（expireCondition 在施加时就不成立）额外带 expiredOnApply: true：当拍那次 writes 已经执行，实例随即回退。
    */
   function applyEffect(targetEntity, template) {
     const problems = validateEffectTemplate(template);
@@ -443,17 +447,24 @@ export function createEffectRuntime(world) {
     const grants = grantedTagIds(template);
     const mountedModifiers = mountModifiers(slot, template, 1);
     addGrantedTags(slot, grants, 1, 1);
-    if (writes.length && periodTicks <= 0) executeWrites(slot, writes, template.configParams, 1);
+    // 和 C# EffectApplicationSystem 一致：新建实例在施加当拍就执行一次 writes，带不带周期都执行（DoT 的 activePhases 含 OnApply）。
+    // 叠层合并不新建实例，走上面的合并分支，不执行 writes。
+    if (writes.length) executeWrites(slot, writes, template.configParams, 1);
     const expire = template.expireCondition
       ? { kind: template.expireCondition.kind, tagId: tagIdOf(template.expireCondition.tag, 'expireCondition.tag'), sense: template.expireCondition.sense }
       : null;
-    active.set(instanceId, {
+    const inst = {
       instanceId, slot, template, lifetime: template.lifetime, stacks: 1,
-      totalTicks: durationTicks, remainingTicks: durationTicks,
-      periodTicks, nextPeriodIn: periodTicks > 0 ? periodTicks : Infinity,
+      totalTicks: durationTicks, expiresAtTick: nowTick + durationTicks,
+      periodTicks, nextPeriodAtTick: periodTicks > 0 ? nowTick + periodTicks : Infinity,
       mountedModifiers, grants, expire,
-    });
-    return { instanceId, accepted: true };
+    };
+    active.set(instanceId, inst);
+    // 和 C# EffectLifetimeSystem 一致：到期条件从施加当拍起每拍检查，施加当拍是第一次。
+    // 施加时条件就不成立的：当拍那次 writes 照样执行，然后在同一次检查里到期回退，贡献不参与任何一次聚合。
+    const expiredOnApply = Boolean(inst.expire && !conditionHolds(inst));
+    if (expiredOnApply) removeEffect(instanceId);
+    return expiredOnApply ? { instanceId, accepted: true, expiredOnApply: true } : { instanceId, accepted: true };
   }
 
   function tickEffects(ticks = 1) {
@@ -462,17 +473,16 @@ export function createEffectRuntime(world) {
       const toExpire = [];
       for (const inst of active.values()) {
         // 和 C# EffectLifetimeSystem 同序：这一拍到期的周期 writes 先执行，再做到期检查（时长到点或到期条件不成立）。
-        if (inst.periodTicks > 0) {
-          inst.nextPeriodIn -= 1;
-          if (inst.nextPeriodIn <= 0) {
-            inst.nextPeriodIn = inst.periodTicks;
-            executeWrites(inst.slot, inst.template.writes || [], inst.template.configParams, inst.stacks);
-          }
+        // 施加当拍（nowTick 还等于施加拍）不会到周期拍：首次周期拍最早在施加拍 + 1。
+        if (inst.periodTicks > 0 && nowTick >= inst.nextPeriodAtTick) {
+          inst.nextPeriodAtTick = nowTick + inst.periodTicks;
+          executeWrites(inst.slot, inst.template.writes || [], inst.template.configParams, inst.stacks);
         }
-        const expired = (inst.lifetime === 'After' && --inst.remainingTicks <= 0) || (inst.expire && !conditionHolds(inst));
+        const expired = (inst.lifetime === 'After' && nowTick >= inst.expiresAtTick) || (inst.expire && !conditionHolds(inst));
         if (expired) toExpire.push(inst.instanceId);
       }
       for (let i = 0; i < toExpire.length; i++) removeEffect(toExpire[i]);
+      nowTick += 1;
     }
   }
 
@@ -488,9 +498,9 @@ export function createEffectRuntime(world) {
         lifetime: inst.lifetime,
         stacks: inst.stacks,
         totalTicks: inst.totalTicks,
-        remainingTicks: inst.remainingTicks,
+        remainingTicks: Math.max(0, inst.expiresAtTick - nowTick),
         periodTicks: inst.periodTicks,
-        nextPeriodIn: inst.nextPeriodIn,
+        nextPeriodIn: Math.max(0, inst.nextPeriodAtTick - nowTick),
         grantedTags: inst.grants.map(({ grant }) => grant.tag),
       });
     }
