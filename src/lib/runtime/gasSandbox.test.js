@@ -74,11 +74,15 @@ test('沙盘：施加效果、叠层被拒、单独挂修饰器、授予标签�
 });
 
 test('沙盘：拍数走过持续时间后效果到期，标签计数和通道贡献一起回退', () => {
-  const run = runGasSandbox(records, { ...inputs, ticks: 2, applications: inputs.applications.filter((row) => ['fury', 'alone'].includes(row.key)) });
+  // 持续 2 拍的增益：施加当拍算第 1 次，参与 2 次结算；推进到第 3 拍的结算时到期（和引擎一样）
+  const run = runGasSandbox(records, { ...inputs, ticks: 3, applications: inputs.applications.filter((row) => ['fury', 'alone'].includes(row.key)) });
   assert.equal(run.ok, true, messages(run.issues));
-  assert.equal(run.activeEffects.some((effect) => effect.id === 'Effect.Fury'), false, '2 拍后到期');
+  assert.equal(run.activeEffects.some((effect) => effect.id === 'Effect.Fury'), false, '2 拍的增益参与 2 次结算后到期');
   assert.equal(run.activeEffects.find((effect) => effect.id === 'Sandbox.Modifier.PerLevelAttack').stacks, 2, '无限期的沙盘修饰器还在');
   assert.equal(run.rows.find((row) => row.attribute_id === 'Attack').current, 103);
+  const stillOn = runGasSandbox(records, { ...inputs, ticks: 2, applications: inputs.applications.filter((row) => ['fury', 'alone'].includes(row.key)) });
+  assert.equal(stillOn.activeEffects.find((effect) => effect.id === 'Effect.Fury')?.remainingTicks, 0, '推进 2 拍：2 次结算都参与了，下一次结算才到期');
+  assert.equal(stillOn.rows.find((row) => row.attribute_id === 'Attack').current, 118);
 });
 
 test('沙盘：整包不合法时失败关闭，问题原样列出；工具函数认两种图格式', () => {
