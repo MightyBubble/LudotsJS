@@ -145,7 +145,7 @@ export function runGasSandbox(records, inputs = {}) {
       for (let n = 0; n < entry.times; n++) {
         try {
           const result = runtime.applyEffect(entity, entry.template);
-          entry.results.push(result === null ? 'instant' : result.accepted ? 'accepted' : 'rejected');
+          entry.results.push(result === null ? 'instant' : !result.accepted ? 'rejected' : result.expiredOnApply ? 'expired' : 'accepted');
         } catch (error) {
           if (!(error instanceof ContractError)) throw error;
           entry.issues.push(...error.issues);
